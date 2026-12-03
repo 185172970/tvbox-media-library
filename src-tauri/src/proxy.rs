@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::net::IpAddr;
-use std::sync::{Arc, RwLock};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -185,15 +185,100 @@ fn is_public_ip(address: IpAddr) -> bool {
     }
 }
 
+fn is_fake_ip(address: IpAddr) -> bool {
+    matches!(address.to_canonical(), IpAddr::V4(ip) if matches!(ip.octets(), [198, 18 | 19, ..]))
+}
+
+#[derive(Deserialize)]
+struct DnsAnswer {
+    #[serde(rename = "type")]
+    kind: u16,
+    data: String,
+}
+
+#[derive(Deserialize)]
+struct DnsResponse {
+    #[serde(rename = "Status")]
+    status: u16,
+    #[serde(rename = "Answer", default)]
+    answers: Vec<DnsAnswer>,
+}
+
+static FALLBACK_DNS: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
+    // Bootstrap at a known resolver address so the system's Fake-IP result cannot affect this query.
+    let addresses = [
+        SocketAddr::from(([1, 1, 1, 1], 443)),
+        SocketAddr::from(([1, 0, 0, 1], 443)),
+    ];
+    reqwest::Client::builder()
+        .no_proxy()
+        .resolve_to_addrs("cloudflare-dns.com", &addresses)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(4))
+        .build()
+});
+
+fn public_dns_answers(body: &[u8], kind: u16) -> Vec<SocketAddr> {
+    let Ok(result) = serde_json::from_slice::<DnsResponse>(body) else {
+        return Vec::new();
+    };
+    if result.status != 0 {
+        return Vec::new();
+    }
+    result
+        .answers
+        .into_iter()
+        .filter(|answer| answer.kind == kind)
+        .filter_map(|answer| answer.data.parse::<IpAddr>().ok())
+        .filter(|address| is_public_ip(*address))
+        .map(|address| SocketAddr::new(address, 0))
+        .collect()
+}
+
+async fn resolve_public_dns(name: &str, record: &str, kind: u16) -> Vec<SocketAddr> {
+    let Ok(client) = FALLBACK_DNS.as_ref() else {
+        return Vec::new();
+    };
+    let Ok(response) = client
+        .get("https://cloudflare-dns.com/dns-query")
+        .query(&[("name", name), ("type", record)])
+        .header("accept", "application/dns-json")
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+    else {
+        return Vec::new();
+    };
+    let Ok(body) = read_limited(response, 64 * 1024, false).await else {
+        return Vec::new();
+    };
+    public_dns_answers(&body, kind)
+}
+
 struct PublicDns;
 
 impl reqwest::dns::Resolve for PublicDns {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         Box::pin(async move {
-            let addresses = lookup_host((name.as_str(), 0))
-                .await?
+            let system: Vec<_> = lookup_host((name.as_str(), 0)).await?.collect();
+            let mut addresses: Vec<_> = system
+                .iter()
+                .copied()
                 .filter(|address| is_public_ip(address.ip()))
-                .collect::<Vec<_>>();
+                .collect();
+            // Only the benchmarking range used by Fake-IP DNS triggers the public fallback.
+            // The media connection uses the vetted public answer, never a synthetic address.
+            if addresses.is_empty()
+                && !system.is_empty()
+                && system.iter().all(|address| is_fake_ip(address.ip()))
+            {
+                let (ipv4, ipv6) = tokio::join!(
+                    resolve_public_dns(name.as_str(), "A", 1),
+                    resolve_public_dns(name.as_str(), "AAAA", 28),
+                );
+                addresses.extend(ipv4);
+                addresses.extend(ipv6);
+            }
             if addresses.is_empty() {
                 return Err(std::io::Error::other("Upstream has no public address").into());
             }
@@ -631,6 +716,23 @@ mod tests {
         ] {
             assert!(parse_target(address).is_none(), "{address}");
         }
+    }
+
+    #[test]
+    fn filters_private_and_synthetic_addresses_from_fallback_dns() {
+        let body = br#"{"Status":0,"Answer":[
+            {"type":1,"data":"192.168.1.2"},
+            {"type":1,"data":"198.18.4.151"},
+            {"type":5,"data":"example.com."},
+            {"type":1,"data":"1.2.3.4"}
+        ]}"#;
+        assert_eq!(
+            public_dns_answers(body, 1),
+            vec![SocketAddr::from(([1, 2, 3, 4], 0))]
+        );
+        assert!(public_dns_answers(body, 28).is_empty());
+        assert!(is_fake_ip("198.18.4.151".parse().unwrap()));
+        assert!(!is_fake_ip("192.168.1.2".parse().unwrap()));
     }
 
     #[tokio::test]

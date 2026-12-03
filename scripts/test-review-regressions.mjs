@@ -118,3 +118,22 @@ test('直播地址格式统一过滤，嗅探解析保留类型 0，请求头只
     await server.close()
   }
 })
+
+test('桌面文件和外部播放 IPC 拒绝时保留错误消息', async () => {
+  const server = await makeServer()
+  const previous = globalThis.window
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: async (command) => {
+    if (command === 'native_read_text_file') throw '请重新授权本地配置'
+    if (command === 'native_open_player') throw '请选择已检测到的播放器'
+  } } }
+  try {
+    const { nativeReadTextFile, nativeOpenPlayer } = await server.ssrLoadModule(fromRoot('src/desktop/native.ts'))
+    await assert.rejects(nativeReadTextFile('local.json'), { message: '请重新授权本地配置' })
+    await assert.rejects(nativeOpenPlayer({ url: 'https://media.example.com/video.mp4', title: 'Fixture' }), {
+      message: '请选择已检测到的播放器'
+    })
+  } finally {
+    globalThis.window = previous
+    await server.close()
+  }
+})

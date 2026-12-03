@@ -26,7 +26,7 @@
 
 ### 1. 超轻量桌面端（Tauri 2 + Rust 流式媒体代理）
 - **轻量桌面应用**：采用系统原生 WebView（Windows WebView2 / macOS WKWebView）和 Rust 后端，Windows 安装包约 **5–10 MB**。
-- **本机流式代理**：启动后自动在 `127.0.0.1` 监听随机空闲端口，自动为 `.m3u8` / `.ts` / `.mp4` 与防盗链海报注入 `User-Agent`、`Referer` 与站点 `headers` 规则，并支持 HTTP `Range` 拖拽定位。
+- **本机流式代理**：启动后自动在 `127.0.0.1` 监听随机空闲端口，自动为 `.m3u8` / `.ts` / `.mp4` 与防盗链海报注入 `User-Agent`、`Referer` 与站点 `headers` 规则，并支持 HTTP `Range` 拖拽定位。代理仅连接公网地址。系统 DNS 只返回 Fake-IP 时，代理通过 Cloudflare 的 DNS over HTTPS 查询域名并验证返回地址。
 - **Cinema Atelier 视觉体系**：默认「曜石影院」深色与「温润画廊」浅色双主题，内置 5 款影院强调色预设，首页聚焦焦点幕布与海报墙，详情页配备氛围模糊海报头图与多源画质对比。
 
 ### 2. 强大的播放与全协议兼容

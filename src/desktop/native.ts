@@ -162,11 +162,19 @@ export async function nativeStoreWrite(name: string, content: string): Promise<v
   localStorage.setItem(`tvbox_store_${name}`, content)
 }
 
+async function invokeWithError<T>(command: string, input?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(command, input)
+  } catch (err) {
+    throw err instanceof Error ? err : new Error(String(err))
+  }
+}
+
 export async function nativeReadTextFile(path: string): Promise<string> {
   if (!isTauriRuntime()) {
     throw new Error('当前非桌面客户端环境，无法读取本机文件')
   }
-  return invoke<string>('native_read_text_file', { path })
+  return invokeWithError<string>('native_read_text_file', { path })
 }
 
 export async function nativeSetHeaderRules(rules: HeaderRule[]): Promise<void> {
@@ -209,7 +217,7 @@ export async function nativeWindowSetTop(onTop: boolean): Promise<boolean> {
 
 export async function nativePickFile(): Promise<string | null> {
   if (!isTauriRuntime()) return null
-  return invoke<string | null>('native_pick_file')
+  return invokeWithError<string | null>('native_pick_file')
 }
 
 export async function nativeDetectPlayers(): Promise<PlayerInfo[]> {
@@ -227,5 +235,5 @@ export async function nativeOpenPlayer(input: {
   if (!isTauriRuntime()) {
     throw new Error('仅桌面客户端支持唤起本机外部播放器')
   }
-  return invoke<{ player: string; args: string[] }>('native_open_player', { req: input })
+  return invokeWithError<{ player: string; args: string[] }>('native_open_player', { req: input })
 }
