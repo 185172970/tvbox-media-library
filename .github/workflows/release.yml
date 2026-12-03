@@ -129,15 +129,19 @@ jobs:
           MACHO_ARCH: ${{ matrix.macho_arch }}
         run: |
           bundle="src-tauri/target/$RUST_TARGET/release/bundle"
-          app="$bundle/macos/TVBox Media Library.app"
-          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
-          test "$(lipo -archs "$app/Contents/MacOS/$executable")" = "$MACHO_ARCH"
-          codesign --verify --deep --strict "$app"
-
           set -- "$bundle"/dmg/*.dmg
           test "$#" -eq 1
           test -f "$1"
           hdiutil verify "$1"
+
+          mount_dir=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$1"
+          trap 'hdiutil detach "$mount_dir" && rmdir "$mount_dir"' EXIT
+          app="$mount_dir/TVBox Media Library.app"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          test "$(lipo -archs "$app/Contents/MacOS/$executable")" = "$MACHO_ARCH"
+          codesign --verify --deep --strict "$app"
+
           version=$(node -p "require('./package.json').version")
           mkdir -p dist-release
           cp "$1" "dist-release/TVBox-Media-Library-$version-macos-$RELEASE_ARCH.dmg"
@@ -169,10 +173,9 @@ jobs:
           java-version: 21
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK Platform 36
-        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
 
       - name: Install dependencies
         run: npm ci
