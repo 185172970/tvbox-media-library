@@ -1,0 +1,75 @@
+# TVBox Media Library
+
+> **免责声明**：本项目仅为开源的本地媒体播放与配置管理工具，**不存储、不托管、不分发任何音视频内容**。内置示例测试源仅用于技术调试与功能演示，请遵守所在地法律法规，仅使用自有或已获合法授权的媒体源，禁止用于任何商业或侵权用途。完整条款请阅读 [免责声明与合规使用协议（DISCLAIMER.md）](DISCLAIMER.md)。
+
+面向 **Windows 桌面（Tauri 2 超轻量）、手机网页（PWA）、Android 手机、Android TV 大屏与 Android 4.4 老旧电视盒子** 的全平台开源媒体库播放器。
+导入 TVBox JSON、M3U 或 TXT 配置后，即可浏览跨站归并分类、多维筛选、流式聚合搜片、选集续播、沉浸式电视直播（含 EPG 节目表）以及局域网手机扫码配源。
+
+本项目由 `185172970` 维护，基于 [MIT 许可证](LICENSE) 开源。
+
+---
+
+## 全平台客户端一览（v0.1.0）
+
+| 平台 / 版本 | 包名 / 形态 | 系统要求 | 核心技术 | 特点与适用场景 |
+| --- | --- | --- | --- | --- |
+| **Windows 桌面端** | Tauri 2 NSIS 安装包 / 免安装 ZIP（**~5–10 MB**） | Windows 10 / 11（内置 WebView2） | Rust + Tauri 2 + React 19 + ArtPlayer + hls.js（支持外部播放器） | Cinema Atelier 曜石影院/温润画廊双主题、焦点幕布首页、本机流式防盗链代理、画质体积探测、双阶段筛选、AI 剧情总结、后台保活 |
+| **手机网页端（PWA）** | 静态站点 `dist-web/` | iOS Safari / 现代浏览器 | HTML5 Video + hls.js | 响应式移动端/TV 布局，iOS 可「添加到主屏幕」作 Web App |
+| **Android 手机通用版** | `io.github.u185172970.medialibrary` | Android 8.0+ (API 26) | **AndroidX Media3 ExoPlayer 1.5** | 手机自适应界面，支持切换电视模式、局域网扫码推送、HTTP/HTTPS 全协议 |
+| **Android TV 专用版** | `io.github.u185172970.medialibrary.tv` | Android 8.0+ (API 26) | **AndroidX Media3 ExoPlayer 1.5** | 强制横屏 10-foot 大屏 UI、五大金刚键首页、实时时钟、扫码配源与遥控器深度适配 |
+| **Android TV 安卓 4 兼容版** | `io.github.u185172970.medialibrary.tv.legacy` | **Android 4.4+ (API 19)** | 原生 `SurfaceView + MediaPlayer`（带 UA/Referer/302 重定向预解） | **纯原生轻量界面（不依赖高版本 WebView，内存 < 25MB）**，专为老旧电视与低配盒子打造 |
+
+---
+
+## 核心特性
+
+### 1. 超轻量桌面端（Tauri 2 + Rust 流式媒体代理）
+- **体积减重 >90%**：采用系统原生 WebView2 + Rust 后端，不再捆绑 240MB+ 的 Chromium 与 Node 运行时，单包体积仅 **~5–10 MB**，冷启动极快。
+- **本机流式代理**：启动后自动在 `127.0.0.1` 监听随机空闲端口，自动为 `.m3u8` / `.ts` / `.mp4` 与防盗链海报注入 `User-Agent`、`Referer` 与站点 `headers` 规则，并支持 HTTP `Range` 拖拽定位。
+- **Cinema Atelier 视觉体系**：默认「曜石影院」深色与「温润画廊」浅色双主题，内置 5 款影院强调色预设，首页聚焦焦点幕布与海报墙，详情页配备氛围模糊海报头图与多源画质对比。
+
+### 2. 强大的播放与全协议兼容
+- **全协议放行**：全面支持 `HTTP`、`HTTPS`、`RTSP`、`RTMP` 订阅、接口与视频流，自动处理 `HTTPS ↔ HTTP` 跨协议 302 重定向。
+- **无打断播放体验**：多线路失败自动静默顺次切线；全部线路暂不可用时仅展示柔和非阻断状态提示，不打断观影与遥控器切台。
+
+### 3. TVBox 风格直播、EPG 节目表与扫码配源
+- **自动解析 EPG**：支持 `lives[].epg`、M3U `x-tvg-url` / `url-tvg` 以及自定义 EPG 地址，兼容 **TVBox/DIYP JSON 模板** 与 **标准 XMLTV（`.xml`）**。
+- **局域网手机扫码配源**：电视端内置局域网 HTTP 推送服务（端口 `9978~9988`）与离线二维码生成，手机扫码即可推送订阅链接、JSON 配置、EPG 地址或远程推送片名搜片。
+
+---
+
+## 开发与全平台构建
+
+环境要求：Node.js 22+、Rust（稳定版，用于构建 Windows 桌面端）；构建 Android APK 需要 JDK 17/21 与 Android SDK Platform 36（设置 `ANDROID_HOME`）。
+
+```bash
+# 1. 安装依赖
+npm ci
+
+# 2. 类型检查与单元测试
+npm run typecheck
+npm test
+
+# 3. 构建各端产物
+npm run dev:tauri              # 启动 Windows Tauri 2 桌面端开发模式
+npm run build:tauri            # 打包 Windows Tauri 2 安装包（src-tauri/target/release/bundle/）
+npm run build:web              # 构建手机/TV 网页版静态资源（dist-web/）
+npm run build:android          # 同时构建全部 3 个 Android APK（mobile / tv / tv-legacy）
+```
+
+> 推送 `v*` 标签或手动触发 `.github/workflows/release.yml` 即可在 GitHub Actions 自动构建全平台包（Windows 安装包 + 便携 ZIP + Web PWA + 3 个 Android APK）并发布到 GitHub Releases。
+
+---
+
+## 目录结构
+
+| 路径 | 说明 |
+| --- | --- |
+| `src/shared/` | 跨端共享核心：TVBox 配置解析、CMS 协议、跨站分类树归并、多维筛选归一化、直播列表与 EPG 节目表解析、宽松 JSON 容错 |
+| `src/renderer/` | Windows 桌面端 React 19 + Cinema Atelier 双主题界面 |
+| `src/desktop/`、`src/main/services/` | 桌面端核心业务引擎（聚合搜索、分类浏览、解析引擎、画质探测、AI 总结）与 Tauri 原生桥接层 |
+| `src-tauri/` | Rust 后端：无 CORS 网络请求、便携 `data/` 存储、`127.0.0.1` 流式媒体代理、本机外部播放器探测与拉起 |
+| `web/` | 手机网页、PWA 与 Android 8+ 手机/TV 共用前端界面 |
+| `android/` | Android 三风味客户端（`mobile` / `tv` / `tvLegacy`） |
+| `.github/workflows/release.yml` | 全平台自动化构建与 GitHub Release 发布流水线 |
+| `DISCLAIMER.md`、`LICENSE` | 免责声明与 MIT 开源许可证 |

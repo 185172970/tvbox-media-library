@@ -1,0 +1,162 @@
+name: Build & Release All Platforms
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: false
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows PC (Tauri 2)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & Unit Tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Build Tauri 2 Windows Installer
+        run: npm run build:tauri
+
+      - name: Prepare Windows artifacts (NSIS Installer + Portable ZIP)
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+
+          $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
+          if ($nsis) {
+            Copy-Item $nsis.FullName "dist-release/TVBox-Media-Library-$version-win-x64-setup.exe"
+          }
+
+          $exe = Get-ChildItem "src-tauri/target/release/tvbox-media-library.exe" | Select-Object -First 1
+          if ($exe) {
+            New-Item -ItemType Directory -Force -Path portable-stage | Out-Null
+            Copy-Item $exe.FullName "portable-stage/TVBox Media Library.exe"
+            Copy-Item "LICENSE" "portable-stage/LICENSE.txt"
+            Copy-Item "DISCLAIMER.md" "portable-stage/DISCLAIMER.md"
+            Compress-Archive -Path "portable-stage/*" -DestinationPath "dist-release/TVBox-Media-Library-$version-win-x64-portable.zip" -Force
+          }
+
+          Get-ChildItem dist-release
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: dist-release/*
+
+  build-web-android:
+    name: Web PWA & Android (Mobile / TV / TV Legacy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Platform 36
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & Unit Tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Build Web PWA & All 3 Android APKs
+        run: npm run build:android
+
+      - name: Prepare Web & Android artifacts
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p dist-release
+          (cd dist-web && zip -r "../dist-release/TVBox-Media-Library-${VERSION}-web-pwa.zip" .)
+          cp android/app/build/outputs/apk/mobile/debug/app-mobile-debug.apk "dist-release/TVBox-Media-Library-${VERSION}-android-mobile.apk"
+          cp android/app/build/outputs/apk/tv/debug/app-tv-debug.apk "dist-release/TVBox-Media-Library-${VERSION}-android-tv.apk"
+          cp android/app/build/outputs/apk/tvLegacy/debug/app-tvLegacy-debug.apk "dist-release/TVBox-Media-Library-${VERSION}-android-tv-android4.apk"
+          ls -lh dist-release/
+
+      - name: Upload Web & Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-android-artifacts
+          path: dist-release/*
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-web-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="${{ github.event.inputs.tag || 'v0.1.0' }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          ls -lh release-files/
+
+      - name: Create or Update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: TVBox Media Library ${{ steps.meta.outputs.tag }}
+          generate_release_notes: false
+          body_path: CHANGELOG.md
+          files: release-files/*

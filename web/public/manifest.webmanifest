@@ -1,0 +1,14 @@
+{
+  "name": "我的媒体库",
+  "short_name": "媒体库",
+  "description": "播放自有及已获授权的媒体",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#111923",
+  "theme_color": "#111923",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

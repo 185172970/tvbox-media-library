@@ -1,0 +1,157 @@
+/* ==========================================================================
+   设计变量 —— Cinema Atelier 双主题体系
+   深色「曜石影院」+ 浅色「温润画廊」，默认琥珀金强调色，支持设置页自定义
+   ========================================================================== */
+
+:root {
+  /* 浅色「温润画廊」画布与表面层次 */
+  --bg: #f7f6f2;
+  --surface: #ffffff;
+  --surface-elevated: #ffffff;
+  --sidebar-bg: #ffffff;
+  --topbar-bg: rgba(247, 246, 242, 0.84);
+  --switch-bg: #d4d1c8;
+  --bg-2: #efede7;
+  --bg-3: #e5e2d9;
+  --bg-hover: #f2f0ea;
+  --scroll-thumb: #d1cdc3;
+  --scroll-thumb-hover: #b5b0a3;
+
+  /* 边框与分割：极细建筑线 */
+  --border: #e7e5df;
+  --border-strong: #d4d0c6;
+  --ring-inset: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+
+  /* 文字层次 */
+  --text: #14161a;
+  --text-2: #4c515d;
+  --text-3: #787e8c;
+  --text-4: #a3a8b5;
+
+  /* 强调色（默认影院琥珀金，设置里可自由更换） */
+  --accent: #c97a10;
+  --accent-hover: #b0690b;
+  --accent-soft: rgba(201, 122, 16, 0.11);
+  --accent-border: rgba(201, 122, 16, 0.34);
+  --accent-text: #a56108;
+  --accent-fg: #ffffff;
+  --accent-glow: 0 8px 24px rgba(201, 122, 16, 0.22);
+
+  /* 语义色 */
+  --success: #15803d;
+  --success-soft: rgba(22, 163, 74, 0.11);
+  --success-border: rgba(22, 163, 74, 0.28);
+  --info-text: #9a5b08;
+  --warn: #d97706;
+  --warn-soft: rgba(217, 119, 6, 0.12);
+  --warn-text: #92400e;
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.1);
+  --danger-text: #991b1b;
+
+  /* 圆角体系 */
+  --radius-xs: 6px;
+  --radius-s: 8px;
+  --radius: 11px;
+  --radius-m: 11px;
+  --radius-l: 14px;
+  --radius-xl: 18px;
+  --radius-pill: 999px;
+
+  /* 阴影：柔和景深，不生硬 */
+  --shadow-1: 0 1px 2px rgba(20, 22, 26, 0.04), 0 1px 1px rgba(20, 22, 26, 0.02);
+  --shadow-2: 0 8px 24px rgba(20, 22, 26, 0.07), 0 2px 6px rgba(20, 22, 26, 0.03);
+  --shadow-3: 0 14px 36px rgba(20, 22, 26, 0.11), 0 4px 10px rgba(20, 22, 26, 0.05);
+  --shadow-pop: 0 18px 44px rgba(20, 22, 26, 0.16), 0 4px 12px rgba(20, 22, 26, 0.06);
+
+  /* 尺寸 */
+  --topbar-h: 62px;
+  --sidebar-w: 224px;
+  --sidebar-w-collapsed: 68px;
+
+  /* 间距（密度） */
+  --gap-xs: 4px;
+  --gap-s: 8px;
+  --gap: 12px;
+  --gap-m: 14px;
+  --gap-l: 18px;
+  --gap-xl: 26px;
+
+  /* 内容区 */
+  --poster-min: 156px;
+  --poster-ratio: 1.5; /* 宽/高 = 2:3 */
+
+  /* 字体 */
+  --font: "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-num: "SF Mono", "Cascadia Mono", Consolas, var(--font);
+
+  /* 动效 */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur: 180ms;
+}
+
+/* 深色「曜石影院」主题（沉浸观影推荐） */
+:root[data-theme='dark'] {
+  --bg: #0a0b0f;
+  --surface: #12141c;
+  --surface-elevated: #171a24;
+  --sidebar-bg: #0e1017;
+  --topbar-bg: rgba(10, 11, 15, 0.8);
+  --switch-bg: #2c3142;
+  --bg-2: #161922;
+  --bg-3: #1e2230;
+  --bg-hover: #1b1f2c;
+  --scroll-thumb: #272c3c;
+  --scroll-thumb-hover: #3b4259;
+
+  --border: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --ring-inset: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+
+  --text: #f3f4f7;
+  --text-2: #b2b8c7;
+  --text-3: #7c8497;
+  --text-4: #505769;
+
+  --accent: #e59a2b;
+  --accent-hover: #f0ab40;
+  --accent-soft: rgba(229, 154, 43, 0.14);
+  --accent-border: rgba(229, 154, 43, 0.38);
+  --accent-text: #f4be66;
+  --accent-fg: #111318;
+  --accent-glow: 0 8px 28px rgba(229, 154, 43, 0.24);
+
+  --success: #4ade80;
+  --success-soft: rgba(34, 197, 94, 0.14);
+  --success-border: rgba(74, 222, 128, 0.28);
+  --info-text: #f4be66;
+  --warn: #fbbf24;
+  --warn-soft: rgba(245, 158, 11, 0.15);
+  --warn-text: #fcd34d;
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.15);
+  --danger-text: #fca5a5;
+
+  --shadow-1: 0 2px 6px rgba(0, 0, 0, 0.35);
+  --shadow-2: 0 10px 28px rgba(0, 0, 0, 0.48);
+  --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.6);
+  --shadow-pop: 0 22px 54px rgba(0, 0, 0, 0.72);
+}
+
+/* 紧凑密度：信息效率更高 */
+:root[data-density='compact'] {
+  --gap-s: 7px;
+  --gap: 11px;
+  --gap-l: 16px;
+  --gap-xl: 22px;
+  --poster-min: 148px;
+}
+
+/* 宽松密度：画廊呼吸感 */
+:root[data-density='comfortable'] {
+  --gap-s: 10px;
+  --gap: 14px;
+  --gap-l: 20px;
+  --gap-xl: 30px;
+  --poster-min: 174px;
+}

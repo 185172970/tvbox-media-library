@@ -1,0 +1,171 @@
+{
+  "format": "tvbox-desktop/1",
+  "name": "公开测试源（国内直连优化）",
+  "note": "内置实测可用的公开苹果CMS v10 采集接口、中国大陆维护的 IPv4 公开 IPTV 直播源与国内 EPG 节目表接口（所有源均为公开社区维护，可随时在来源页停用、替换或移除）。",
+  "sites": [
+    {
+      "key": "huya",
+      "name": "虎牙资源",
+      "type": "cms",
+      "api": "https://www.huyaapi.com/api.php/provide/vod/from/hym3u8",
+      "searchable": 1
+    },
+    {
+      "key": "wujin",
+      "name": "无尽资源",
+      "type": "cms",
+      "api": "https://api.wujinapi.com/api.php/provide/vod/",
+      "searchable": 1
+    },
+    {
+      "key": "hongniu",
+      "name": "红牛资源",
+      "type": "cms",
+      "api": "https://www.hongniuzy2.com/api.php/provide/vod/",
+      "searchable": 1
+    },
+    {
+      "key": "ffzy",
+      "name": "非凡资源",
+      "type": "cms",
+      "api": "http://cj.ffzyapi.com/api.php/provide/vod/",
+      "searchable": 1
+    },
+    {
+      "key": "suoni",
+      "name": "索尼资源",
+      "type": "cms",
+      "api": "https://suoniapi.com/api.php/provide/vod/",
+      "searchable": 1
+    },
+    {
+      "key": "zuid",
+      "name": "最大资源",
+      "type": "cms",
+      "api": "https://api.zuidapi.com/api.php/provide/vod",
+      "searchable": 1
+    },
+    {
+      "key": "guangsu",
+      "name": "光速资源",
+      "type": "cms",
+      "api": "https://api.guangsuapi.com/api.php/provide/vod",
+      "searchable": 1
+    },
+    {
+      "key": "jisu",
+      "name": "极速资源",
+      "type": "cms",
+      "api": "https://jszyapi.com/api.php/provide/vod/",
+      "searchable": 1
+    },
+    {
+      "key": "dyttzy",
+      "name": "电影天堂资源",
+      "type": "cms",
+      "api": "https://caiji.dyttzyapi.com/api.php/provide/vod",
+      "searchable": 1
+    },
+    {
+      "key": "bdzy",
+      "name": "百度资源",
+      "type": "cms",
+      "api": "https://api.apibdzy.com/api.php/provide/vod/",
+      "searchable": 1
+    },
+    {
+      "key": "hhzy",
+      "name": "火狐资源",
+      "type": "cms",
+      "api": "https://hhzyapi.com/api.php/provide/vod/",
+      "searchable": 1
+    },
+    {
+      "key": "subo",
+      "name": "素博资源",
+      "type": "cms",
+      "api": "https://subocaiji.com/api.php/provide/vod",
+      "searchable": 1
+    },
+    {
+      "key": "zy360",
+      "name": "360资源",
+      "type": "cms",
+      "api": "https://360zy.com/api.php/provide/vod/",
+      "searchable": 1
+    },
+    {
+      "key": "bfzy",
+      "name": "暴风资源",
+      "type": "cms",
+      "api": "https://app.bfzyapi.com/api.php/provide/vod/",
+      "searchable": 1
+    },
+    {
+      "key": "ruyi",
+      "name": "如意资源",
+      "type": "cms",
+      "api": "https://cj.rycjapi.com/api.php/provide/vod",
+      "searchable": 1
+    },
+    {
+      "key": "lzi",
+      "name": "量子资源",
+      "type": "cms",
+      "api": "https://cj.lziapi.com/api.php/provide/vod",
+      "searchable": 1
+    }
+  ],
+  "headers": [
+    {
+      "host": "*.ffzy-online2.com",
+      "header": {
+        "User-Agent": "Mozilla/5.0",
+        "Referer": "https://whstyysj.com/"
+      }
+    }
+  ],
+  "lives": [
+    {
+      "name": "国内维护·vbskycn IPv4（m3u）",
+      "type": 0,
+      "url": "https://cdn.jsdelivr.net/gh/vbskycn/iptv@master/tv/iptv4.m3u",
+      "epg": "https://epg.112114.xyz/?ch={name}&date={date}"
+    },
+    {
+      "name": "国内维护·myIPTV 精选（m3u）",
+      "type": 0,
+      "url": "https://cdn.jsdelivr.net/gh/suxuang/myIPTV@main/ipv4.m3u",
+      "epg": "http://epg.51zmt.top:8000/e.xml"
+    },
+    {
+      "name": "国内维护·Guovin 广东优化（m3u）",
+      "type": 0,
+      "url": "https://cdn.jsdelivr.net/gh/Guovin/iptv-api@gd/output/result.m3u",
+      "epg": "https://epg.112114.xyz/?ch={name}&date={date}"
+    },
+    {
+      "name": "国内直连·直播点播 IPv4（m3u）",
+      "type": 0,
+      "url": "https://live.zbds.top/tv/iptv4.m3u",
+      "epg": "https://epg.112114.xyz/?ch={name}&date={date}"
+    },
+    {
+      "name": "公开直播源·IPv4 备用（txt）",
+      "type": 0,
+      "url": "https://live.hacks.tools/tv/iptv4.txt",
+      "epg": "https://epg.112114.xyz/?ch={name}&date={date}"
+    }
+  ],
+  "tvboxDesktop": {
+    "home": {
+      "sections": [
+        { "title": "电影 · 最近更新", "site": "dyttzy" },
+        { "title": "电影 · 动作片", "site": "ffzy", "typeId": 6 },
+        { "title": "电视剧 · 国产剧", "site": "wujin", "typeId": 13 },
+        { "title": "动漫 · 最近更新", "site": "guangsu", "typeId": 42 },
+        { "title": "综艺 · 最近更新", "site": "huya" }
+      ]
+    }
+  }
+}

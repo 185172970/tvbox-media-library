@@ -1,0 +1,19 @@
+node_modules/
+out/
+dist/
+dist-pc/
+release/
+*.log
+.DS_Store
+.vite/
+
+# 便携数据目录（配置源、站点覆盖、设置、缓存）
+data/
+
+dist-web/
+src-tauri/target/
+src-tauri/gen/
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/

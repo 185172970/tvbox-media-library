@@ -1,0 +1,97 @@
+plugins {
+    id 'com.android.application' version '8.13.2'
+}
+
+android {
+    namespace 'io.github.u185172970.medialibrary'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'io.github.u185172970.medialibrary'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    flavorDimensions += 'device'
+    productFlavors {
+        mobile {
+            dimension 'device'
+            minSdk 26
+            buildConfigField 'boolean', 'TV_DEDICATED', 'false'
+            resValue 'string', 'app_name', '我的媒体库'
+        }
+        tv {
+            dimension 'device'
+            minSdk 26
+            applicationIdSuffix '.tv'
+            versionNameSuffix '-tv'
+            buildConfigField 'boolean', 'TV_DEDICATED', 'true'
+            resValue 'string', 'app_name', '我的媒体库 TV'
+        }
+        tvLegacy {
+            dimension 'device'
+            minSdk 19
+            applicationIdSuffix '.tv.legacy'
+            versionNameSuffix '-android4'
+            buildConfigField 'boolean', 'TV_DEDICATED', 'true'
+            resValue 'string', 'app_name', '我的媒体库 TV (安卓4版)'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+
+    sourceSets {
+        main.assets.srcDir layout.buildDirectory.dir('generated/web-assets')
+        mobile.java.srcDirs += 'src/modern/java'
+        tv.java.srcDirs += 'src/modern/java'
+    }
+}
+
+dependencies {
+    def media3Version = '1.5.1'
+    mobileImplementation "androidx.media3:media3-exoplayer:$media3Version"
+    mobileImplementation "androidx.media3:media3-exoplayer-hls:$media3Version"
+    mobileImplementation "androidx.media3:media3-exoplayer-dash:$media3Version"
+    mobileImplementation "androidx.media3:media3-exoplayer-rtsp:$media3Version"
+    mobileImplementation "androidx.media3:media3-ui:$media3Version"
+    mobileImplementation 'com.google.zxing:core:3.5.3'
+
+    tvImplementation "androidx.media3:media3-exoplayer:$media3Version"
+    tvImplementation "androidx.media3:media3-exoplayer-hls:$media3Version"
+    tvImplementation "androidx.media3:media3-exoplayer-dash:$media3Version"
+    tvImplementation "androidx.media3:media3-exoplayer-rtsp:$media3Version"
+    tvImplementation "androidx.media3:media3-ui:$media3Version"
+    tvImplementation 'com.google.zxing:core:3.5.3'
+
+    // ZXing 3.3.3 uses Java 7 bytecode and runs cleanly on Android 4.4 (API 19).
+    tvLegacyImplementation 'com.google.zxing:core:3.3.3'
+}
+
+def syncWeb = tasks.register('syncWeb', Sync) {
+    def webOutput = rootProject.file('../dist-web')
+    def bundledSample = rootProject.file('../samples/public-sources.json')
+    from(webOutput) { into 'web' }
+    from(bundledSample) { rename { 'bundled-sources.json' } }
+    into layout.buildDirectory.dir('generated/web-assets')
+    doFirst {
+        if (!new File(webOutput, 'sw.js').isFile()) {
+            throw new GradleException('请在仓库根目录执行 npm run build:web')
+        }
+    }
+}
+
+tasks.named('preBuild').configure { dependsOn syncWeb }

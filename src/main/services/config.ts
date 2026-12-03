@@ -1,0 +1,21 @@
+import type { ConfigSource, ParsedConfig } from '@shared/types'
+import { parseConfig } from '@shared/config'
+import { nativeReadTextFile } from '@desktop/native'
+import { fetchJson } from './http'
+
+export { parseConfig } from '@shared/config'
+
+/** 拉取（或读取本地）一份配置源，返回归一化结果 */
+export async function loadConfigSource(
+  source: Pick<ConfigSource, 'id' | 'name' | 'url' | 'kind'>,
+  timeout = 20
+): Promise<ParsedConfig> {
+  let json: unknown
+  if (source.kind === 'file') {
+    const text = await nativeReadTextFile(source.url)
+    json = JSON.parse(text.replace(/^\uFEFF/, ''))
+  } else {
+    json = await fetchJson(source.url, { timeout })
+  }
+  return parseConfig(json, { sourceId: source.id, sourceName: source.name, defaults: { timeout } })
+}

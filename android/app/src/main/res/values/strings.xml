@@ -1,0 +1,8 @@
+<resources>
+    <string name="playback_error">当前设备无法播放这条线路。请检查视频地址、网络或切换线路。</string>
+    <string name="secure_address_required">列表未提供此媒体的有效播放地址。</string>
+    <string name="select_file_error">此设备没有可用的文件选择器。可以从配置地址导入。</string>
+    <string name="source_saved">配置已保存</string>
+    <string name="source_save_error">该设备无法保存配置文件。</string>
+    <string name="playback_queue_error">无法读取播放队列，请返回并重试。</string>
+</resources>

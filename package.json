@@ -1,0 +1,50 @@
+{
+  "name": "tvbox-media-library",
+  "version": "0.1.0",
+  "description": "TVBox Media Library - 全平台开源媒体库与本地播放器（Windows Tauri 2 / Web / Android / Android TV / Android 4.4）",
+  "author": "185172970",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "dev:tauri": "tauri dev",
+    "build": "vite build",
+    "build:tauri": "tauri build",
+    "preview": "vite preview",
+    "test:filters": "node --test scripts/test-filters.mjs",
+    "test:media": "node --test scripts/test-media-probe.mjs",
+    "test:epg": "node --test scripts/test-epg-and-tree.mjs",
+    "test": "npm run test:filters && npm run test:media && npm run test:epg",
+    "dev:web": "vite --config vite.web.config.ts",
+    "build:web": "tsc --noEmit -p tsconfig.cross.json && vite build --config vite.web.config.ts && node scripts/build-web-assets.mjs",
+    "preview:web": "vite preview --config vite.web.config.ts",
+    "build:android": "npm run build:web && node scripts/build-android.mjs",
+    "build:android:mobile": "npm run build:web && node scripts/build-android.mjs mobile",
+    "build:android:tv": "npm run build:web && node scripts/build-android.mjs tv",
+    "build:android:tv-legacy": "npm run build:web && node scripts/build-android.mjs tv-legacy",
+    "typecheck:pc": "tsc --noEmit -p tsconfig.web.json",
+    "typecheck:cross": "tsc --noEmit -p tsconfig.cross.json",
+    "typecheck": "npm run typecheck:pc && npm run typecheck:cross"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.5.0",
+    "artplayer": "^5.4.0",
+    "hls.js": "^1.7.3",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "react-router-dom": "^7.18.4",
+    "zustand": "^5.0.15"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "@types/node": "^26.6.3",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "typescript": "^7.0.2",
+    "vite": "^7.3.6"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}

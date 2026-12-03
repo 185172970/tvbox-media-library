@@ -1,0 +1,60 @@
+import { nativeStoreRead, nativeStoreWrite } from '@desktop/native'
+
+/**
+ * 极简 JSON 文件存储：内存缓存 + 防抖落盘至 Tauri 便携 data/ 目录。
+ */
+
+const memory = new Map<string, unknown>()
+const dirty = new Set<string>()
+const timers = new Map<string, ReturnType<typeof setTimeout>>()
+const DEBOUNCE_MS = 200
+
+export async function readStore<T>(name: string, fallback: T): Promise<T> {
+  if (memory.has(name)) return memory.get(name) as T
+  try {
+    const text = await nativeStoreRead(name)
+    if (!text) {
+      memory.set(name, fallback)
+      return fallback
+    }
+    const data = JSON.parse(text) as T
+    memory.set(name, data)
+    return data
+  } catch {
+    memory.set(name, fallback)
+    return fallback
+  }
+}
+
+export function writeStore<T>(name: string, data: T): void {
+  memory.set(name, data)
+  dirty.add(name)
+  const old = timers.get(name)
+  if (old) clearTimeout(old)
+  timers.set(
+    name,
+    setTimeout(() => {
+      void flushStore(name)
+    }, DEBOUNCE_MS)
+  )
+}
+
+export async function flushStore(name?: string): Promise<void> {
+  const names = name ? [name] : [...dirty]
+  await Promise.all(
+    names.map(async (n) => {
+      if (!dirty.has(n)) return
+      dirty.delete(n)
+      const t = timers.get(n)
+      if (t) {
+        clearTimeout(t)
+        timers.delete(n)
+      }
+      try {
+        await nativeStoreWrite(n, JSON.stringify(memory.get(n), null, 2))
+      } catch (err) {
+        console.error(`[store] 写入 ${n}.json 失败`, err)
+      }
+    })
+  )
+}
