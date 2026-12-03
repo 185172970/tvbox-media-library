@@ -117,22 +117,21 @@ const emptyBrowse = (): BrowseSession => ({
   results: []
 })
 
-/**
- * 站点集合一变（同步订阅 / 启停站点），分类目录和当前浏览结果就作废。
- * 主进程那份 classCache 是按站点 key 存的，换源后 key 不同会自然失效；
- * 但渲染进程这份 categories 是个数组，不清掉的话 Search.tsx 里
- * `if (categories.length || categoriesLoading) return` 那道守卫
- * 会让目录一直停在上一套分类上 —— 表现就是「子分类只剩几个」。
- */
-const staleCatalog = () => ({
-  categories: [],
-  categoriesLoading: false,
-  capabilities: {} as Record<string, SiteFilterCapability>,
-  browse: emptyBrowse(),
-  /** 换了配置源 / 改了启用开关，首页内容位也得重拉（主进程那边缓存也清了） */
-  home: [] as HomeSection[],
-  homeLoaded: false
-})
+type CategoriesStatus = 'idle' | 'loading' | 'loaded' | 'error'
+let categoryLoadId = 0
+
+/** 站点变更后清除目录、浏览结果与首页内容，同时丢弃正在加载的旧目录。 */
+const staleCatalog = () => {
+  categoryLoadId++
+  return {
+    categories: [],
+    categoriesStatus: 'idle' as const,
+    capabilities: {} as Record<string, SiteFilterCapability>,
+    browse: emptyBrowse(),
+    home: [] as HomeSection[],
+    homeLoaded: false
+  }
+}
 
 /** 同 searchRunId：连点两个分类或快速切筛选时，先发起的那一批要闭嘴 */
 let browseRunId = 0
@@ -435,7 +434,7 @@ interface AppState {
 
   /** 分类目录（各站点分类归并后的大类） */
   categories: CategoryBucket[]
-  categoriesLoading: boolean
+  categoriesStatus: CategoriesStatus
   /** 各站点真实筛选能力画像（由主进程实测并缓存） */
   capabilities: Record<string, SiteFilterCapability>
   probingCapabilities: boolean
@@ -511,7 +510,7 @@ export const useApp = create<AppState>((set, get) => ({
   details: {},
 
   categories: [],
-  categoriesLoading: false,
+  categoriesStatus: 'idle',
   capabilities: {},
   probingCapabilities: false,
   browse: emptyBrowse(),
@@ -736,15 +735,20 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   async loadCategories() {
-    set({ categoriesLoading: true })
+    const { categoriesStatus, sites } = get()
+    if (categoriesStatus === 'loading' || !sites.some((site) => site.enabled)) return
+    const loadId = ++categoryLoadId
+    set({ categoriesStatus: 'loading' })
     try {
       const [categories, capabilities] = await Promise.all([
         window.api.category.list(),
         window.api.category.capabilities()
       ])
-      set({ categories, capabilities, categoriesLoading: false })
+      if (loadId !== categoryLoadId) return
+      set({ categories, capabilities, categoriesStatus: 'loaded' })
     } catch (err) {
-      set({ categoriesLoading: false })
+      if (loadId !== categoryLoadId) return
+      set({ categoriesStatus: 'error' })
       get().notify(`读取分类目录失败：${(err as Error).message}`, 'danger')
     }
   },

@@ -73,7 +73,7 @@ export function Search(): JSX.Element {
   const runSearch = useApp((s) => s.runSearch)
   const clearSearch = useApp((s) => s.clearSearch)
   const categories = useApp((s) => s.categories)
-  const categoriesLoading = useApp((s) => s.categoriesLoading)
+  const categoriesStatus = useApp((s) => s.categoriesStatus)
   const loadCategories = useApp((s) => s.loadCategories)
   const capabilities = useApp((s) => s.capabilities)
   const probingCapabilities = useApp((s) => s.probingCapabilities)
@@ -130,12 +130,10 @@ export function Search(): JSX.Element {
     void runSearch(wdParam, preSearchSites.length ? preSearchSites : undefined)
   }, [wdParam, usable.length, runSearch, preSearchSites])
 
-  // 目录是懒加载的：第一次进没有关键词的页面时拉一次，之后复用
+  // 空目录或加载失败时等待手动重试，避免每次渲染都重发请求。
   useEffect(() => {
-    if (wdParam) return
-    if (categories.length || categoriesLoading) return
-    void loadCategories()
-  }, [wdParam, categories.length, categoriesLoading, loadCategories])
+    if (!wdParam && categoriesStatus === 'idle') void loadCategories()
+  }, [wdParam, categoriesStatus, loadCategories, sites])
 
   // 从「搜索结果」切回「分类目录」时把上一次的搜索结果收掉
   const hadWd = useRef('')
@@ -369,7 +367,7 @@ export function Search(): JSX.Element {
               正在搜索 {search.done}/{progressTotal}
             </span>
           ) : null}
-          {isBrowsing ? (
+          {isBrowsing && usable.length ? (
             <button
               type="button"
               className="btn btn-sm"
@@ -402,10 +400,10 @@ export function Search(): JSX.Element {
         <EmptyState
           icon={<Icon name="screen-off" size={26} />}
           title="没有可用的影视源"
-          desc="先到「影视源」页启用几个苹果CMS或网页规则类型的站点。需要 Spider 的站点在桌面端无法运行，会自动跳过。"
+          desc={sites.length ? '先到「影视源」页启用可用的站点。' : '请先添加 TVBox 订阅或本地配置。'}
           actions={
-            <Link className="btn btn-primary" to="/sites">
-              前往影视源
+            <Link className="btn btn-primary" to={sites.length ? '/sites' : '/settings'}>
+              {sites.length ? '前往影视源' : '添加配置源'}
             </Link>
           }
         />
@@ -453,8 +451,9 @@ export function Search(): JSX.Element {
       {usable.length && isBrowsing ? (
         <CategoryBar
           categories={categories}
-          loading={categoriesLoading}
+          loading={categoriesStatus === 'loading'}
           active={browse.bucket}
+          onRetry={() => void loadCategories()}
           onPick={(name) => {
             const bucket = categories.find((c) => c.name === name)
             // 切大类时重置附加筛选，避免跨大类残留无效条件
@@ -1563,11 +1562,13 @@ function CategoryBar({
   categories,
   loading,
   active,
+  onRetry,
   onPick
 }: {
   categories: CategoryBucket[]
   loading: boolean
   active: string
+  onRetry: () => void
   onPick: (name: string) => void
 }): JSX.Element {
   if (loading && !categories.length) {
@@ -1585,6 +1586,9 @@ function CategoryBar({
         <span className="text-3 fs-13">
           没有读到分类目录。只有苹果CMS类型的站点支持分类浏览，可以先到「影视源」页测试一下站点。
         </span>
+        <button type="button" className="btn btn-sm" onClick={onRetry}>
+          重新加载分类
+        </button>
       </div>
     )
   }
