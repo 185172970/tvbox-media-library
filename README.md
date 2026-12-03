@@ -3,13 +3,13 @@
 > 本项目是开源媒体播放与配置管理工具。测试清单包含第三方地址，由用户确认后启用。请核实媒体的使用权限，仅使用自有或已获授权的内容。完整说明见 [免责声明与合规使用协议（DISCLAIMER.md）](DISCLAIMER.md)。
 
 面向 **Windows 与 macOS 桌面、手机网页（PWA）、Android 手机、Android TV 大屏与 Android 4.4 老旧电视盒子** 的全平台开源媒体库播放器。
-导入 TVBox JSON、M3U 或 TXT 配置后，即可浏览跨站归并分类、多维筛选、流式聚合搜片、选集续播、沉浸式电视直播（含 EPG 节目表）以及局域网手机扫码配源。
+可导入 TVBox JSON 配置，使用跨站分类、多维筛选、聚合搜索、选集续播和电视直播。Web / Android 还支持直接导入 M3U 或 TXT；桌面端请使用 TVBox JSON 的 `lives` 引用直播列表。
 
 本项目由 `185172970` 维护，基于 [MIT 许可证](LICENSE) 开源。
 
 ---
 
-## 全平台客户端一览（v0.1.3）
+## 全平台客户端一览（v0.1.4）
 
 | 平台 / 版本 | 包名 / 形态 | 系统要求 | 核心技术 | 特点与适用场景 |
 | --- | --- | --- | --- | --- |
@@ -30,12 +30,12 @@
 - **Cinema Atelier 视觉体系**：默认「曜石影院」深色与「温润画廊」浅色双主题，内置 5 款影院强调色预设，首页聚焦焦点幕布与海报墙，详情页配备氛围模糊海报头图与多源画质对比。
 
 ### 2. 强大的播放与全协议兼容
-- **全协议放行**：全面支持 `HTTP`、`HTTPS`、`RTSP`、`RTMP` 订阅、接口与视频流，自动处理 `HTTPS ↔ HTTP` 跨协议 302 重定向。
+- **协议支持**：订阅和接口使用 HTTP / HTTPS。视频协议取决于客户端和设备；现代 Android 播放器还支持 RTSP。桌面代理验证 HTTPS 证书，不会自动降级到 HTTP。
 - **无打断播放体验**：多线路失败自动静默顺次切线；全部线路暂不可用时仅展示柔和非阻断状态提示，不打断观影与遥控器切台。
 
 ### 3. TVBox 风格直播、EPG 节目表与扫码配源
-- **自动解析 EPG**：支持 `lives[].epg`、M3U `x-tvg-url` / `url-tvg` 以及自定义 EPG 地址，兼容 **TVBox/DIYP JSON 模板** 与 **标准 XMLTV（`.xml`）**。
-- **局域网手机扫码配源**：电视端内置局域网 HTTP 推送服务（端口 `9978~9988`）与离线二维码生成，手机扫码即可推送订阅链接、JSON 配置、EPG 地址或远程推送片名搜片。
+- **Web / Android 的 EPG**：支持 `lives[].epg`、M3U `x-tvg-url` / `url-tvg` 以及自定义 EPG 地址，兼容 **TVBox/DIYP JSON 模板** 与 **标准 XMLTV（`.xml`）**。
+- **局域网手机扫码配源**：电视端内置局域网 HTTP 推送服务（端口 `9978~9988`）与离线二维码生成，手机扫码配对后可推送订阅、配置、EPG 地址或搜索词；配对有效期为 5 分钟，过期请刷新二维码。
 
 ---
 
@@ -75,6 +75,8 @@ npm run build:tauri -- --target x86_64-apple-darwin
 ```
 
 推送 `main` 后，GitHub Actions 会构建并发布两个 macOS DMG、Windows 安装包和便携 ZIP、Web PWA 以及三个 Android APK。新版本号会生成正式 Release。同一版本号的后续提交发布为带提交哈希的预发布版本。推送 `v*` 标签和手动触发也受支持。
+
+正式 Android APK 必须用固定的发布证书签名，签名缺失或指纹不符时流水线不会发布。维护者在 GitHub Actions 中设置三个 secrets（`ANDROID_SIGNING_KEYSTORE_B64`、`ANDROID_SIGNING_STORE_PASSWORD`、`ANDROID_SIGNING_KEY_PASSWORD`）和两个 variables（`ANDROID_SIGNING_KEY_ALIAS`、`ANDROID_SIGNING_CERT_SHA256`），并在仓库外备份签名密钥。不要将密钥或密码提交到仓库。旧 Debug 发布包可能无法直接覆盖安装；若系统提示签名冲突，先备份可导出的配置，再重新安装，卸载会清除本地数据。
 
 macOS DMG 使用临时签名（ad-hoc），尚未经过 Apple 公证。首次打开时，系统可能要求在「隐私与安全性」中确认。
 

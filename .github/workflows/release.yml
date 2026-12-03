@@ -6,6 +6,8 @@ on:
       - main
     tags:
       - 'v*'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
@@ -48,6 +50,9 @@ jobs:
 
       - name: Build Tauri 2 Windows Installer
         run: npm run build:tauri
+
+      - name: Test Rust backend
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Prepare Windows artifacts (NSIS Installer + Portable ZIP)
         shell: pwsh
@@ -185,17 +190,36 @@ jobs:
           npm run typecheck
           npm test
 
-      - name: Build Web PWA & All 3 Android APKs
-        run: npm run build:android
+      - name: Build Web PWA and unsigned Android release APKs
+        run: |
+          npm run build:web
+          cd android
+          ./gradlew --no-daemon :app:assembleMobileRelease :app:assembleTvRelease :app:assembleTvLegacyRelease
 
-      - name: Prepare Web & Android artifacts
+      - name: Sign Android APKs and verify publisher certificate
+        if: github.event_name != 'pull_request'
+        env:
+          ANDROID_SIGNING_KEYSTORE_B64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_B64 }}
+          ANDROID_SIGNING_STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
+          ANDROID_SIGNING_KEY_ALIAS: ${{ vars.ANDROID_SIGNING_KEY_ALIAS }}
+          ANDROID_SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${ANDROID_SIGNING_KEYSTORE_B64:?Configure the Android release keystore before publishing}"
+          umask 077
+          export ANDROID_SIGNING_KEYSTORE
+          ANDROID_SIGNING_KEYSTORE=$(mktemp)
+          trap 'rm -f "$ANDROID_SIGNING_KEYSTORE"' EXIT
+          printf '%s' "$ANDROID_SIGNING_KEYSTORE_B64" | base64 --decode > "$ANDROID_SIGNING_KEYSTORE"
+          unset ANDROID_SIGNING_KEYSTORE_B64
+          bash scripts/sign-release-apks.sh
+
+      - name: Prepare Web artifact
         run: |
           VERSION=$(node -p "require('./package.json').version")
           mkdir -p dist-release
           (cd dist-web && zip -r "../dist-release/TVBox-Media-Library-${VERSION}-web-pwa.zip" .)
-          cp android/app/build/outputs/apk/mobile/debug/app-mobile-debug.apk "dist-release/TVBox-Media-Library-${VERSION}-android-mobile.apk"
-          cp android/app/build/outputs/apk/tv/debug/app-tv-debug.apk "dist-release/TVBox-Media-Library-${VERSION}-android-tv.apk"
-          cp android/app/build/outputs/apk/tvLegacy/debug/app-tvLegacy-debug.apk "dist-release/TVBox-Media-Library-${VERSION}-android-tv-android4.apk"
           ls -lh dist-release/
 
       - name: Upload Web & Android artifacts
@@ -206,6 +230,7 @@ jobs:
           if-no-files-found: error
 
   release:
+    if: github.event_name != 'pull_request'
     name: Publish GitHub Release
     needs: [build-windows, build-macos, build-web-android]
     runs-on: ubuntu-latest

@@ -119,16 +119,22 @@ const emptyBrowse = (): BrowseSession => ({
 
 type CategoriesStatus = 'idle' | 'loading' | 'loaded' | 'error'
 let categoryLoadId = 0
+let homeLoadId = 0
 
 /** 站点变更后清除目录、浏览结果与首页内容，同时丢弃正在加载的旧目录。 */
 const staleCatalog = () => {
   categoryLoadId++
+  homeLoadId++
+  browseRunId++
+  browsePrefetch = null
+  void window.api.category.cancel()
   return {
     categories: [],
     categoriesStatus: 'idle' as const,
     capabilities: {} as Record<string, SiteFilterCapability>,
     browse: emptyBrowse(),
     home: [] as HomeSection[],
+    homeLoading: false,
     homeLoaded: false
   }
 }
@@ -1008,12 +1014,15 @@ export const useApp = create<AppState>((set, get) => ({
 
   async loadHome(force = false) {
     if (get().homeLoading) return
+    const loadId = ++homeLoadId
     set({ homeLoading: true })
     try {
       const home = await window.api.home.sections(force)
+      if (loadId !== homeLoadId) return
       set({ home, homeLoading: false, homeLoaded: true })
       if (force) get().notify(`内容位已刷新（${home.length} 行）`, 'success')
     } catch (err) {
+      if (loadId !== homeLoadId) return
       set({ homeLoading: false, homeLoaded: true })
       get().notify(`首页内容位拉取失败：${(err as Error).message}`, 'danger')
     }

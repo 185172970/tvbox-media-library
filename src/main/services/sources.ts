@@ -10,6 +10,7 @@ const NAME = 'sources'
 /** 已解析配置的内存缓存：sourceId -> ParsedConfig */
 const parsedCache = new Map<string, ParsedConfig>()
 let hydrated = false
+const syncing = new Map<string, symbol>()
 
 function makeId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -150,9 +151,14 @@ export async function updateSource(
   if (idx < 0) throw new Error('配置源不存在')
   const next: ConfigSource = { ...list[idx], ...patch }
   if (patch.url) next.kind = /^https?:\/\//i.test(patch.url) ? 'url' : 'file'
+  const locationChanged = next.url !== list[idx].url || next.kind !== list[idx].kind
+  if (locationChanged) {
+    syncing.delete(id)
+    Object.assign(next, { raw: undefined, error: undefined, notice: undefined, lastSync: 0, siteCount: 0, liveCount: 0, parseCount: 0 })
+  }
   list[idx] = next
   await saveSources(list)
-  if (patch.enabled === false) {
+  if (locationChanged || patch.enabled === false) {
     parsedCache.delete(id)
   } else if (patch.enabled === true && next.raw) {
     try {
@@ -179,26 +185,41 @@ export async function syncSource(id: string): Promise<ConfigSource> {
   const source = list[idx]
   const settings = await getSettings()
 
-  const next: ConfigSource = { ...source }
+  const token = Symbol(id)
+  syncing.set(id, token)
   try {
-    const parsed = await loadConfigSource(source, settings.timeout)
-    parsedCache.set(source.id, parsed)
-    next.raw = parsed.raw
-    next.lastSync = Date.now()
-    next.error = undefined
-    next.name = source.name || parsed.name
-    next.notice = parsed.notice
-    next.siteCount = parsed.sites.length
-    next.liveCount = parsed.lives.length
-    next.parseCount = parsed.parses.length
-  } catch (err) {
-    next.error = (err as Error).message
-    // 同步失败但本地有缓存时保留可用数据，界面只提示不中断
+    let parsed: ParsedConfig | undefined
+    let error: string | undefined
+    try {
+      parsed = await loadConfigSource(source, settings.timeout)
+    } catch (err) {
+      error = (err as Error).message
+    }
+    const latest = await listSources()
+    const current = latest.find((item) => item.id === id)
+    if (!current) throw new Error('配置源已删除')
+    if (syncing.get(id) !== token || current.url !== source.url || current.kind !== source.kind) return current
+
+    const next: ConfigSource = parsed
+      ? {
+          ...current,
+          raw: parsed.raw,
+          lastSync: Date.now(),
+          error: undefined,
+          name: current.name || parsed.name,
+          notice: parsed.notice,
+          siteCount: parsed.sites.length,
+          liveCount: parsed.lives.length,
+          parseCount: parsed.parses.length
+        }
+      : { ...current, error }
+    if (parsed && next.enabled) parsedCache.set(id, parsed)
+    await saveSources(latest.map((entry) => (entry.id === id ? next : entry)))
+    syncProxyRules()
+    return next
+  } finally {
+    if (syncing.get(id) === token) syncing.delete(id)
   }
-  list[idx] = next
-  await saveSources(list)
-  syncProxyRules()
-  return next
 }
 
 export async function syncAll(onlyEnabled = true): Promise<ConfigSource[]> {

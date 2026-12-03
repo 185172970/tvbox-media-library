@@ -1040,7 +1040,6 @@ export async function browseCategory(
   }
 
   const results: SiteSearchResult[] = []
-  const siteDepth: number[] = []
   const serverSites: string[] = []
   const partialSites: string[] = []
   const localSites: string[] = []
@@ -1058,7 +1057,7 @@ export async function browseCategory(
       else if (mode === 'skipped') skippedSites.push(slot.siteName)
     }
 
-    const list = interleave(ok.map((r) => r.list)).slice(0, limit)
+    const list = interleave(ok.map((r) => r.list))
     if (!list.length) {
       const failed = slot.results.find((r) => !r.ok)
       if (failed) {
@@ -1081,10 +1080,6 @@ export async function browseCategory(
       continue
     }
 
-    const depths = jobs
-      .map((job, i) => (job.siteKey === siteKey ? (pages[i]?.pageCount ?? 0) : 0))
-      .filter((n) => n > 0)
-    if (depths.length) siteDepth.push(Math.min(...depths))
     results.push({
       siteKey,
       siteName: slot.siteName,
@@ -1099,7 +1094,8 @@ export async function browseCategory(
     })
   }
 
-  const pageCount = Math.max(page, ...siteDepth)
+  // Any child can still have pages, including when local filters hide every item on this page.
+  const pageCount = pages.reduce((max, result) => Math.max(max, result?.pageCount ?? 0), page)
   return {
     page,
     pageCount,

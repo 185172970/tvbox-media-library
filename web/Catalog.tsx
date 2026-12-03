@@ -492,19 +492,21 @@ export function Catalog({ sites, open, television, initialSearch = '', initialSe
               else if (localCount > 0) localSites.add(job.site.name)
             }
 
-            const leafList = job.ids.slice(0, 4)
-            const leafResults = await Promise.allSettled(
-              leafList.map(async (id) => {
-                const resp = await cmsBrowseRequest(job.site, id ? [id] : [], targetPage, extra, signal, 8000)
-                const list = catalog(job.site, resp.list)
-                if (!hasCondition && targetPage === 1 && id) {
-                  rememberBaseline(job.site, id, list, Number(resp.total) || list.length)
-                }
-                const pc = Number(resp.pagecount)
-                const mp = Number.isInteger(pc) && pc > 0 ? pc : targetPage
-                return { items: targetPage > mp ? [] : list, pages: mp }
-              })
-            )
+            const fetchLeaf = async (id: string) => {
+              const resp = await cmsBrowseRequest(job.site, id ? [id] : [], targetPage, extra, signal, 8000)
+              const list = catalog(job.site, resp.list)
+              if (!hasCondition && targetPage === 1 && id) {
+                rememberBaseline(job.site, id, list, Number(resp.total) || list.length)
+              }
+              const pc = Number(resp.pagecount)
+              const mp = Number.isInteger(pc) && pc > 0 ? pc : targetPage
+              return { items: targetPage > mp ? [] : list, pages: mp }
+            }
+            const leafResults: PromiseSettledResult<Awaited<ReturnType<typeof fetchLeaf>>>[] = []
+            for (let offset = 0; offset < job.ids.length && !signal.aborted; offset += 4) {
+              const group = job.ids.slice(offset, offset + 4)
+              leafResults.push(...await Promise.allSettled(group.map(fetchLeaf)))
+            }
             if (signal.aborted) return
             const okLeaves = leafResults.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
             if (!okLeaves.length) {
@@ -570,16 +572,16 @@ export function Catalog({ sites, open, television, initialSearch = '', initialSe
     browseFilter.year,
     browseFilter.genre,
     browseFilter.lang,
-    browseFilter.sort === 'score' ? 'score' : 'default'
+    browseFilter.sort === 'score' ? 'score' : 'default',
+    sites.map(siteKey)
   ])
 
   const startPrefetchNext = useCallback(
-    (nextPage: number, maxPages: number) => {
-      if (nextPage > maxPages) return
+    (nextPage: number, maxPages: number, scope: AbortController) => {
+      if (nextPage > maxPages || scope.signal.aborted) return
       const key = `${filterKey}::${nextPage}`
       if (prefetchRef.current?.key === key) return
-      const ctrl = new AbortController()
-      const promise = runPageQuery(nextPage, ctrl.signal)
+      const promise = runPageQuery(nextPage, scope.signal)
       promise.catch(() => {})
       prefetchRef.current = { key, promise }
     },
@@ -598,6 +600,7 @@ export function Catalog({ sites, open, television, initialSearch = '', initialSe
     setLoading(true)
     setLoadingMore(false)
     setStatus('')
+    setFilterSummary(null)
     setRawItems([])
     setPage(1)
     setPages(1)
@@ -641,23 +644,32 @@ export function Catalog({ sites, open, television, initialSearch = '', initialSe
           setStatus(res.firstError)
         }
         // 首屏完成后后台静默预取第 2 页
-        if (res.pages > 1) startPrefetchNext(2, res.pages)
+        if (res.pages > 1) startPrefetchNext(2, res.pages, ctrl)
+      })
+      .catch((err) => {
+        if (!ctrl.signal.aborted) setStatus(err instanceof Error ? err.message : '加载目录失败。')
       })
       .finally(() => {
         if (flushTimer !== null) window.clearTimeout(flushTimer)
         if (!ctrl.signal.aborted) setLoading(false)
       })
 
-    return () => ctrl.abort()
+    return () => {
+      activeAbortRef.current?.abort()
+      activeAbortRef.current = null
+      prefetchRef.current = null
+    }
+    // 能力探测结果会流式更新，不因此重拉。站点/分类数据变化仍要刷新查询。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterKey, sites.length, Boolean(activeBucket)])
+  }, [filterKey, sites, bySite, activeBucket])
 
   // 追加加载下一页（优先命中后台预取缓存，点一下秒出！）
   const loadNextPage = useCallback(async () => {
     if (loading || loadingMore || page >= pages) return
+    const ctrl = activeAbortRef.current
+    if (!ctrl || ctrl.signal.aborted) return
     const nextPage = page + 1
     setLoadingMore(true)
-    const ctrl = new AbortController()
     try {
       const cacheKey = `${filterKey}::${nextPage}`
       let res: PageResult
@@ -675,14 +687,18 @@ export function Catalog({ sites, open, television, initialSearch = '', initialSe
       setRawItems((prev) => [...prev, ...res.items])
       setPage(nextPage)
       setPages(Math.max(pages, res.pages))
-      if (nextPage < res.pages) startPrefetchNext(nextPage + 1, res.pages)
+      if (nextPage < res.pages) startPrefetchNext(nextPage + 1, res.pages, ctrl)
+    } catch (err) {
+      if (!ctrl.signal.aborted) setStatus(err instanceof Error ? err.message : '加载下一页失败。')
     } finally {
-      setLoadingMore(false)
+      if (!ctrl.signal.aborted) setLoadingMore(false)
     }
   }, [loading, loadingMore, page, pages, filterKey, runPageQuery, startPrefetchNext])
 
   const stopCurrentLoad = useCallback(() => {
     activeAbortRef.current?.abort()
+    activeAbortRef.current = new AbortController()
+    prefetchRef.current = null
     setLoading(false)
     setLoadingMore(false)
   }, [])

@@ -7,7 +7,7 @@ import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/icons'
 import { detailKey, findSourceGroup, useApp } from '@/store/useApp'
 import type { ActivePlaySession } from '@/store/useApp'
-import { createArt } from '@/utils/artplayer'
+import { createArt, prepareArtOptions } from '@/utils/artplayer'
 import { isDirectMedia, pickPlayableLine } from '@/utils/media'
 import { formatBitrate, formatFileSize, qualityLabelFromSize, srtToVtt } from '@shared/mediaMeta'
 import type { MediaProbeInfo } from '@shared/types'
@@ -152,8 +152,10 @@ export function Player({
       })
     }
 
-    const mount = (url: string): void => {
-      art = createArt(el, { url, referer, accent: settings?.accent })
+    const mount = async (url: string): Promise<void> => {
+      const options = await prepareArtOptions({ url, referer, accent: settings?.accent })
+      if (!alive) return
+      art = createArt(el, options)
       artRef.current = art
       let seekApplied = false
       let outroTriggered = false
@@ -249,7 +251,7 @@ export function Player({
 
     const boot = async (): Promise<void> => {
       if (isDirectMedia(raw)) {
-        mount(raw)
+        await mount(raw)
         return
       }
       setResolving(true)
@@ -262,7 +264,7 @@ export function Player({
               ? '这个地址本来就是直链'
               : `「${r.parseName ?? '解析接口'}」换出了播放地址 · ${r.ms}ms`
           )
-          mount(r.url)
+          await mount(r.url)
         } else {
           setResolveNote(r.error ?? '没能换出播放地址')
           if (!playCtxRef.current.tryAutoSwitch('解析失败')) {
@@ -275,7 +277,9 @@ export function Player({
         if (alive) setResolving(false)
       }
     }
-    void boot()
+    void boot().catch(() => {
+      if (alive) setError('无法初始化播放器，请重试。')
+    })
 
     return () => {
       alive = false

@@ -66,9 +66,10 @@ export async function request(url: string, options: RequestOptions = {}): Promis
   const task = executeRequest(url, options, method)
   if (dedupKey) {
     inflightGet.set(dedupKey, task)
-    void task.finally(() => {
+    const cleanup = () => {
       if (inflightGet.get(dedupKey) === task) inflightGet.delete(dedupKey)
-    })
+    }
+    void task.then(cleanup, cleanup)
   }
   return task
 }

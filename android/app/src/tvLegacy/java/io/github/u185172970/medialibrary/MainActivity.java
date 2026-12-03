@@ -253,10 +253,27 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void setUserConfig(String content) {
+    private boolean setUserConfig(String content) {
+        List<SiteDef> oldSites = new ArrayList<>(sites);
+        List<LiveDef> oldLives = new ArrayList<>(lives);
+        List<LegacyPlaybackSession.Entry> oldQueue = new ArrayList<>(liveQueue);
+        List<String> oldEpg = new ArrayList<>(epgUrls);
+        Map<String, Map<String, String>> oldHeaders = new HashMap<>(headerRules);
+        int oldRevision = configRevision;
+        parseConfigText(content);
+        if (sites.isEmpty() && lives.isEmpty() && liveQueue.isEmpty()) {
+            sites.clear(); sites.addAll(oldSites);
+            lives.clear(); lives.addAll(oldLives);
+            liveQueue.clear(); liveQueue.addAll(oldQueue);
+            epgUrls.clear(); epgUrls.addAll(oldEpg);
+            headerRules.clear(); headerRules.putAll(oldHeaders);
+            configRevision = oldRevision;
+            showBanner("没有识别到可用的配置，已保留原有配置。");
+            return false;
+        }
         prefs.edit().putString(KEY_CONFIG_JSON, content)
                 .putBoolean(KEY_USER_CONFIG_IMPORTED, true).putBoolean(KEY_TEST_SOURCE_ENABLED, false).apply();
-        parseConfigText(content);
+        return true;
     }
 
     private void toggleBundledTestSource() {
@@ -875,7 +892,7 @@ public class MainActivity extends Activity {
             if (content.isEmpty()) return;
             runOnUiThread(new Runnable() {
                 @Override public void run() {
-                    setUserConfig(content);
+                    if (!setUserConfig(content)) return;
                     showBanner("手机推送配置已生效（" + sites.size() + " 点播源 · " + (lives.size() + (liveQueue.isEmpty() ? 0 : 1)) + " 直播）");
                     if ("home".equals(currentTab)) showHome();
                 }
@@ -891,7 +908,7 @@ public class MainActivity extends Activity {
                         SourceReader.Result res = SourceReader.read(u, null, 15_000);
                         runOnUiThread(new Runnable() {
                             @Override public void run() {
-                                setUserConfig(res.text);
+                                if (!setUserConfig(res.text)) return;
                                 showBanner("已拉取手机推送的订阅（" + sites.size() + " 点播源 · " + lives.size() + " 直播源）");
                                 if ("home".equals(currentTab)) showHome();
                             }
