@@ -5,7 +5,7 @@ import { NavLink } from 'react-router-dom'
 import { EmptyState } from '@/components/EmptyState'
 import { Icon } from '@/components/icons'
 import { useApp } from '@/store/useApp'
-import { createArt } from '@/utils/artplayer'
+import { createArt, prepareArtOptions } from '@/utils/artplayer'
 
 type HealthMap = Record<string, LiveHealth>
 
@@ -160,27 +160,32 @@ export function Live(): JSX.Element {
     const el = stageRef.current
     if (!el || !url) return
     el.innerHTML = ''
-    const art = createArt(el, {
-      url,
-      accent: settings?.accent,
-      live: true
-    })
-    artRef.current = art
-    art.on('video:error', () => {
-      const { picked: cur, lineIndex: idx } = latestRef.current
-      const total = cur?.urls.length ?? 0
-      // 这条拉不起来就自己换下一条 —— 这正是「很多都不能观看」的地方，
-      // 不该让人一条条手动试
-      if (cur && idx + 1 < total) {
-        setLineIndex(idx + 1)
-        notify(`这条线路拉不起来，已自动换到第 ${idx + 2} / ${total} 条`, 'warn')
-        return
-      }
-      art.notice.show = '这个频道拉流失败，换一条线路试试'
+    let active = true
+    let current: ReturnType<typeof createArt> | undefined
+    void prepareArtOptions({ url, accent: settings?.accent, live: true }).then((options) => {
+      if (!active) return
+      const art = createArt(el, options)
+      current = art
+      artRef.current = art
+      art.on('video:error', () => {
+        const { picked: cur, lineIndex: idx } = latestRef.current
+        const total = cur?.urls.length ?? 0
+        // 这条拉不起来就自己换下一条 —— 这正是「很多都不能观看」的地方，
+        // 不该让人一条条手动试
+        if (cur && idx + 1 < total) {
+          setLineIndex(idx + 1)
+          notify(`这条线路拉不起来，已自动换到第 ${idx + 2} / ${total} 条`, 'warn')
+          return
+        }
+        art.notice.show = '这个频道拉流失败，换一条线路试试'
+      })
+    }).catch(() => {
+      if (active) notify('无法初始化直播播放器，请重试。', 'warn')
     })
     return () => {
+      active = false
       artRef.current = null
-      art.destroy(false)
+      current?.destroy(false)
     }
   }, [url, picking, settings?.accent, notify])
 

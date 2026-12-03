@@ -29,6 +29,9 @@ import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import android.os.SystemClock;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -52,6 +55,25 @@ final class LanPushServer {
     private volatile ServerSocket serverSocket;
     private volatile boolean running;
     private volatile int boundPort = -1;
+    private static final long PAIRING_WINDOW_MS = 5 * 60 * 1000L;
+    private final SecureRandom random = new SecureRandom();
+    private String pairingToken;
+    private long pairingExpiresAt;
+
+    private synchronized String newPairingToken() {
+        byte[] bytes = new byte[24];
+        random.nextBytes(bytes);
+        pairingToken = Base64.encodeToString(bytes, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+        pairingExpiresAt = SystemClock.elapsedRealtime() + PAIRING_WINDOW_MS;
+        return pairingToken;
+    }
+
+    private synchronized boolean isPaired(String supplied) {
+        return supplied != null && pairingToken != null
+                && SystemClock.elapsedRealtime() < pairingExpiresAt
+                && MessageDigest.isEqual(pairingToken.getBytes(StandardCharsets.UTF_8),
+                                         supplied.getBytes(StandardCharsets.UTF_8));
+    }
 
     LanPushServer(PushListener onPush) {
         this.onPush = onPush;
@@ -76,6 +98,7 @@ final class LanPushServer {
 
     synchronized void stop() {
         running = false;
+        pairingToken = null;
         boundPort = -1;
         ServerSocket socket = serverSocket;
         serverSocket = null;
@@ -92,15 +115,16 @@ final class LanPushServer {
         ensureStarted();
         List<String> ips = detectLanIps();
         String primaryUrl = (boundPort > 0 && !ips.isEmpty()) ? ("http://" + ips.get(0) + ":" + boundPort) : "";
+        String fragment = primaryUrl.isEmpty() ? "" : "#pair=" + newPairingToken();
         JSONObject out = new JSONObject();
         try {
             out.put("running", running && boundPort > 0);
             out.put("port", boundPort);
-            out.put("url", primaryUrl);
+            out.put("url", primaryUrl + fragment);
             JSONArray ipArr = new JSONArray();
-            for (String ip : ips) ipArr.put("http://" + ip + ":" + boundPort);
+            for (String ip : ips) ipArr.put("http://" + ip + ":" + boundPort + fragment);
             out.put("urls", ipArr);
-            out.put("qr", primaryUrl.isEmpty() ? "" : buildQrDataUrl(primaryUrl));
+            out.put("qr", primaryUrl.isEmpty() ? "" : buildQrDataUrl(primaryUrl + fragment));
         } catch (Exception ignored) {
         }
         return out;
@@ -159,6 +183,10 @@ final class LanPushServer {
             }
 
             if ("POST".equals(method) && "/api/push".equals(path)) {
+                if (!isPaired(headers.get("x-tvbox-pairing"))) {
+                    writeJson(out, 403, "{\"ok\":false,\"error\":\"未配对或已过期，请在电视上刷新二维码再扫描。\"}");
+                    return;
+                }
                 int contentLength = 0;
                 try {
                     String cl = headers.get("content-length");
@@ -173,8 +201,8 @@ final class LanPushServer {
                 try {
                     JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
                     String action = payload.optString("action", "").trim();
-                    if (action.isEmpty()) {
-                        writeJson(out, 400, "{\"ok\":false,\"error\":\"缺少 action 参数\"}");
+                    if (!"url".equals(action) && !"text".equals(action) && !"epg".equals(action) && !"search".equals(action)) {
+                        writeJson(out, 400, "{\"ok\":false,\"error\":\"不支持的推送操作\"}");
                         return;
                     }
                     onPush.onPush(payload);
@@ -217,7 +245,7 @@ final class LanPushServer {
     }
 
     private static void writeJson(OutputStream out, int code, String json) throws IOException {
-        writeResponse(out, code, code == 200 ? "OK" : "Bad Request",
+        writeResponse(out, code, code == 200 ? "OK" : code == 403 ? "Forbidden" : "Bad Request",
                 "application/json; charset=utf-8", json.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -225,9 +253,8 @@ final class LanPushServer {
         String header = "HTTP/1.1 " + status + " " + reason + "\r\n"
                 + "Content-Type: " + contentType + "\r\n"
                 + "Content-Length: " + body.length + "\r\n"
-                + "Access-Control-Allow-Origin: *\r\n"
-                + "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-                + "Access-Control-Allow-Headers: Content-Type\r\n"
+                + "Referrer-Policy: no-referrer\r\n"
+                + "X-Content-Type-Options: nosniff\r\n"
                 + "Cache-Control: no-store\r\n"
                 + "Connection: close\r\n\r\n";
         out.write(header.getBytes(StandardCharsets.UTF_8));
@@ -365,17 +392,19 @@ final class LanPushServer {
               </section>
 
               <script>
+                const pairing = new URLSearchParams(location.hash.slice(1)).get('pair');
                 function show(id, ok, text) {
                   const el = document.getElementById(id);
                   el.className = 'msg ' + (ok ? 'ok' : 'err');
                   el.textContent = text;
                 }
                 async function send(payload, msgId) {
+                  if (!pairing) return show(msgId, false, '请在电视上刷新并扫描配对二维码。');
                   show(msgId, true, '正在推送到电视端…');
                   try {
                     const res = await fetch('/api/push', {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: { 'Content-Type': 'application/json', 'X-TVBox-Pairing': pairing },
                       body: JSON.stringify(payload)
                     });
                     const data = await res.json();

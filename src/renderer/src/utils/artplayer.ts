@@ -78,13 +78,20 @@ export interface ArtOptions {
   live?: boolean
 }
 
-export function createArt(el: HTMLDivElement, opts: ArtOptions): Artplayer {
+export async function prepareArtOptions(opts: ArtOptions): Promise<ArtOptions & { streamUrl: string }> {
+  const [streamUrl, poster] = await Promise.all([
+    toProxyUrl(opts.url, opts.referer),
+    opts.poster ? toProxyUrl(opts.poster, opts.referer) : undefined
+  ])
+  return { ...opts, streamUrl, poster }
+}
+
+export function createArt(el: HTMLDivElement, opts: ArtOptions & { streamUrl: string }): Artplayer {
   const hls = isHls(opts.url)
-  const streamUrl = toProxyUrl(opts.url, opts.referer)
   return new Artplayer({
     container: el,
-    url: streamUrl,
-    ...(opts.poster ? { poster: toProxyUrl(opts.poster, opts.referer) } : {}),
+    url: opts.streamUrl,
+    ...(opts.poster ? { poster: opts.poster } : {}),
     ...(hls ? { type: 'm3u8' as const, customType: { m3u8: makeM3u8Loader() } } : {}),
     autoplay: true,
     volume: 0.8,

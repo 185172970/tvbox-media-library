@@ -8,7 +8,8 @@ import {
   lookupXmltv,
   normalizeChannelName,
   parseJsonEpg,
-  parseXmltv
+  parseXmltv,
+  todayDateString
 } from '../src/shared/epg.ts'
 import { parseLooseJson } from '../src/shared/looseJson.ts'
 
@@ -100,6 +101,9 @@ test('JSON EPG 与 XMLTV 节目表解析及当前节目定位', () => {
   assert.equal(state.next?.title, '今日说法')
   assert.ok(Math.abs(state.progress - 0.5) < 0.02)
 
+  // 日期边界保持设备本地时间；测试读取 UTC 时间戳所在的本地日期。
+  const utcStart = new Date('2026-12-03T07:00:00Z')
+  const localDate = todayDateString(utcStart)
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
   <tv>
     <channel id="c1"><display-name>CCTV-1</display-name></channel>
@@ -107,10 +111,11 @@ test('JSON EPG 与 XMLTV 节目表解析及当前节目定位', () => {
       <title>焦点访谈</title>
     </programme>
   </tv>`
-  const idx = parseXmltv(xml, '2026-12-03')
+  const idx = parseXmltv(xml, localDate)
   const found = lookupXmltv(idx, 'CCTV1 高清')
   assert.equal(found.length, 1)
   assert.equal(found[0].title, '焦点访谈')
+  assert.equal(found[0].startMs, utcStart.getTime())
 })
 
 test('宽松 JSON 解析兼容注释与 BOM', () => {

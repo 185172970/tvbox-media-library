@@ -16,10 +16,22 @@ export function Poster({ src, name, className = '' }: PosterProps): JSX.Element 
 
   useEffect(() => {
     setStage('direct')
+    setProxied('')
   }, [src])
 
-  const resolvedSrc =
-    stage === 'proxy' && src ? toProxyUrl(src) : (src ?? '')
+  const [proxied, setProxied] = useState('')
+  useEffect(() => {
+    if (stage !== 'proxy' || !src) return
+    let active = true
+    void toProxyUrl(src).then((url) => {
+      if (!active) return
+      if (url !== src) setProxied(url)
+      else setStage('failed')
+    }).catch(() => { if (active) setStage('failed') })
+    return () => { active = false }
+  }, [stage, src])
+
+  const resolvedSrc = stage === 'proxy' ? proxied : (src ?? '')
   const usable = Boolean(resolvedSrc) && stage !== 'failed'
 
   return (
@@ -33,7 +45,7 @@ export function Poster({ src, name, className = '' }: PosterProps): JSX.Element 
           draggable={false}
           referrerPolicy="no-referrer"
           onError={() => {
-            if (stage === 'direct' && src && toProxyUrl(src) !== src) {
+            if (stage === 'direct' && src) {
               setStage('proxy')
             } else {
               setStage('failed')

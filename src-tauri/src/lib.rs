@@ -17,12 +17,13 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::players::{detect_players, open_in_player, OpenPlayerRequest, OpenPlayerResult, PlayerInfo};
-use crate::proxy::{start_proxy_server, HeaderRule, DEFAULT_UA};
+use crate::proxy::{new_signing_key, sign_media_link, start_proxy_server, HeaderRule, SigningKey, DEFAULT_UA};
 
 struct AppState {
     data_dir: PathBuf,
     http_client: reqwest::Client,
     proxy_port: u16,
+    proxy_key: SigningKey,
     header_rules: Arc<RwLock<Vec<HeaderRule>>>,
 }
 
@@ -260,6 +261,11 @@ fn native_proxy_info(state: State<'_, AppState>) -> ProxyInfo {
 }
 
 #[tauri::command]
+fn native_proxy_link(state: State<'_, AppState>, url: String, referer: Option<String>) -> Option<String> {
+    sign_media_link(state.proxy_port, &state.proxy_key, &url, referer.as_deref())
+}
+
+#[tauri::command]
 fn native_set_header_rules(state: State<'_, AppState>, rules: Vec<HeaderRule>) {
     if let Ok(mut guard) = state.header_rules.write() {
         *guard = rules;
@@ -334,13 +340,13 @@ pub fn run() {
             let data_dir = resolve_data_dir(app.handle())?;
             let http_client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::limited(10))
-                .danger_accept_invalid_certs(true)
                 .build()
                 .expect("failed to build reqwest client");
             let header_rules = Arc::new(RwLock::new(Vec::<HeaderRule>::new()));
 
+            let proxy_key = new_signing_key()?;
             let proxy_port = tauri::async_runtime::block_on(start_proxy_server(
-                http_client.clone(),
+                proxy_key.clone(),
                 header_rules.clone(),
             ))
             .unwrap_or(0);
@@ -349,6 +355,7 @@ pub fn run() {
                 data_dir,
                 http_client,
                 proxy_port,
+                proxy_key,
                 header_rules,
             });
             Ok(())
@@ -359,6 +366,7 @@ pub fn run() {
             native_store_write,
             native_read_text_file,
             native_proxy_info,
+            native_proxy_link,
             native_set_header_rules,
             native_app_info,
             native_open_external,

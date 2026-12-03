@@ -705,7 +705,7 @@ final class PlaybackSession extends FrameLayout {
                     return;
                 }
                 // 2) 若解析格式/容器失败或未知 IO 错误，尝试强制以 HLS 协议再试一次
-                if (!forcedHlsAttempt && isLikelyHlsFallback(error, parsed.uri)) {
+                if (!hasTlsError(error) && !forcedHlsAttempt && isLikelyHlsFallback(error, parsed.uri)) {
                     start(entryIndex, lineIndex, lastPosition, true, refererRetryAttempt);
                     return;
                 }
@@ -714,9 +714,11 @@ final class PlaybackSession extends FrameLayout {
                     start(entryIndex, lineIndex + 1, lastPosition, false, false);
                     return;
                 }
-                showSoftNotice(entry.live
-                        ? "当前频道暂时无法播放，请按上下键切换频道或按确定键选台"
-                        : "当前线路暂时无法播放，请切换其他线路或片源");
+                String reason = hasTlsError(error) ? "HTTPS 证书验证或握手失败"
+                        : httpCode > 0 ? "HTTP " + httpCode
+                        : error.getErrorCodeName();
+                showSoftNotice((entry.live ? "当前频道暂时无法播放" : "当前线路暂时无法播放")
+                        + "（" + reason + "）");
             }
         });
 
@@ -812,6 +814,13 @@ final class PlaybackSession extends FrameLayout {
                 || code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
                 || code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
                 || code == PlaybackException.ERROR_CODE_IO_UNSPECIFIED;
+    }
+
+    private static boolean hasTlsError(PlaybackException error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SSLException || cause instanceof java.security.cert.CertificateException) return true;
+        }
+        return false;
     }
 
     private static int extractHttpCode(PlaybackException error) {

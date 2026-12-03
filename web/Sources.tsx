@@ -167,7 +167,7 @@ export function Sources({
                 </span>
               </div>
               <p className="muted">
-                无需在电视上输入复杂网址或编辑 JSON：手机与本设备连同一 Wi-Fi 后，扫一扫左侧二维码即可直接推送订阅链接、粘贴 JSON/M3U、上传手机文件、推送 EPG 或远程搜片。
+                无需在电视上输入复杂网址或编辑 JSON：手机与本设备连同一 Wi-Fi 后，扫描左侧二维码即可配对并推送。配对有效期为 5 分钟，过期后请刷新二维码。
               </p>
               {lanInfo?.url && (
                 <div className="qr-url-box">

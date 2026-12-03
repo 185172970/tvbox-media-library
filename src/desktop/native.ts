@@ -66,14 +66,11 @@ export function getProxyBaseUrl(): string {
  * 把第三方 http(s) 媒体/海报地址改写为经本机 127.0.0.1 流式代理转发的地址，
  * 自动注入 Referer / User-Agent / 站点自定义请求头并附带 CORS 放行头。
  */
-export function toProxyUrl(url: string, referer?: string): string {
+export async function toProxyUrl(url: string, referer?: string): Promise<string> {
   const raw = (url ?? '').trim()
-  if (!raw || !proxyBaseUrl) return raw
-  if (!/^https?:\/\//i.test(raw)) return raw
-  if (raw.startsWith(proxyBaseUrl)) return raw
-  const params = new URLSearchParams({ url: raw })
-  if (referer) params.set('ref', referer)
-  return `${proxyBaseUrl}/proxy?${params.toString()}`
+  if (!isTauriRuntime() || !/^https?:\/\//i.test(raw)) return raw
+  if (proxyBaseUrl && raw.startsWith(`${proxyBaseUrl}/proxy?`)) return raw
+  return (await invoke<string | null>('native_proxy_link', { url: raw, referer })) ?? raw
 }
 
 export async function nativeHttpRequest(req: NativeHttpRequest): Promise<NativeHttpResponse> {

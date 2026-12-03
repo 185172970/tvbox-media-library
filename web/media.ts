@@ -5,7 +5,6 @@ import { parseConfig } from '../src/shared/config'
 import {
   buildEpgRequestUrl,
   lookupXmltv,
-  normalizeChannelName,
   parseJsonEpg,
   parseXmltv,
   todayDateString
@@ -918,9 +917,9 @@ export async function loadChannelEpg(
   channel: { title: string; tvgId?: string; tvgName?: string },
   signal?: AbortSignal
 ): Promise<EpgProgram[]> {
-  if (!epgUrls.length) return []
+  if (!epgUrls.length || signal?.aborted) return []
   const date = todayDateString()
-  const normKey = `${date}::${normalizeChannelName(channel.tvgName || channel.title)}`
+  const normKey = JSON.stringify([date, epgUrls, channel.tvgId, channel.tvgName, channel.title])
   const hit = epgCache.get(normKey)
   if (hit) return hit
 
@@ -933,6 +932,7 @@ export async function loadChannelEpg(
   ]
 
   for (const template of epgUrls) {
+    if (signal?.aborted) return []
     const trimmed = template.trim()
     if (!trimmed) continue
     const isXml = /\.xml(?:\.gz)?(?:[?#]|$)/i.test(trimmed) && !/\{name\}|\{ch\}/i.test(trimmed)
@@ -942,6 +942,7 @@ export async function loadChannelEpg(
         let index = xmltvCache.get(xKey)
         if (!index) {
           const doc = await readSource(trimmed, signal)
+          if (signal?.aborted) return []
           index = parseXmltv(doc.text, date)
           xmltvCache.set(xKey, index)
         }
@@ -955,9 +956,11 @@ export async function loadChannelEpg(
       }
     } else {
       for (const name of candidates) {
+        if (signal?.aborted) return []
         try {
           const url = buildEpgRequestUrl(trimmed, name, date)
           const doc = await readSource(url, signal)
+          if (signal?.aborted) return []
           const list = parseJsonEpg(doc.text, name, date)
           if (list.length) {
             epgCache.set(normKey, list)
@@ -970,7 +973,6 @@ export async function loadChannelEpg(
     }
   }
 
-  epgCache.set(normKey, [])
   return []
 }
 
