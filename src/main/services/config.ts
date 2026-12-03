@@ -1,5 +1,6 @@
 import type { ConfigSource, ParsedConfig } from '@shared/types'
 import { parseConfig } from '@shared/config'
+import bundledTestConfig from '../../../samples/public-sources.json?raw'
 import { nativeReadTextFile } from '@desktop/native'
 import { fetchJson } from './http'
 
@@ -11,7 +12,9 @@ export async function loadConfigSource(
   timeout = 20
 ): Promise<ParsedConfig> {
   let json: unknown
-  if (source.kind === 'file') {
+  if (source.kind === 'bundled') {
+    json = JSON.parse(bundledTestConfig)
+  } else if (source.kind === 'file') {
     const text = await nativeReadTextFile(source.url)
     json = JSON.parse(text.replace(/^\uFEFF/, ''))
   } else {

@@ -212,9 +212,9 @@ export interface HomeConfig {
 export interface ConfigSource {
   id: string
   name: string
-  /** 远程 URL 或本地绝对路径 */
+  /** 远程 URL、本地绝对路径或内置源标识 */
   url: string
-  kind: 'url' | 'file'
+  kind: 'url' | 'file' | 'bundled'
   enabled: boolean
   /** 0 表示从未成功同步 */
   lastSync: number

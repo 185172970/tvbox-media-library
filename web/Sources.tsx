@@ -3,13 +3,13 @@ import type { FormEvent } from 'react'
 import projectLicense from '../LICENSE?raw'
 import type { LanPushInfo } from './platform'
 import {
-  BUNDLED_TEST_SOURCE_ID,
   buildBundledTestSource,
   exportSource,
   importSource,
   mediaUrl,
   readSource
 } from './media'
+import { TEST_SOURCE_ID, TEST_SOURCE_NOTICE } from '../src/shared/testSource'
 import type { Source } from './media'
 
 const errorMessage = (error: unknown) => {
@@ -129,20 +129,17 @@ export function Sources({
   }
 
   function loadBundledTestSource() {
+    if (!window.confirm(TEST_SOURCE_NOTICE)) return
     setError('')
     setNotice('')
     try {
       const bundled = buildBundledTestSource()
-      const exists = sources.some((item) => item.id === BUNDLED_TEST_SOURCE_ID)
+      const exists = sources.some((item) => item.id === TEST_SOURCE_ID)
       const next = exists
-        ? sources.map((item) => (item.id === BUNDLED_TEST_SOURCE_ID ? bundled : item))
+        ? sources.map((item) => (item.id === TEST_SOURCE_ID ? bundled : item))
         : [bundled, ...sources]
       save(next)
-      setNotice(
-        exists
-          ? `已重置并启用内置测试源「${bundled.name}」（${bundled.sites.length} 个点播源 · ${bundled.playlists.length} 个直播列表）。`
-          : `已添加内置测试源「${bundled.name}」（${bundled.sites.length} 个点播源 · ${bundled.playlists.length} 个直播列表）。`
-      )
+      setNotice('公开测试源已导入并启用，可在「点播」或「直播」中查看。')
     } catch (err) {
       setError(errorMessage(err))
     }
@@ -185,9 +182,6 @@ export function Sources({
               )}
               <div className="home-actions">
                 <button type="button" onClick={refreshLanInfo}>刷新二维码 / IP</button>
-                <button type="button" disabled={busy} onClick={loadBundledTestSource}>
-                  {sources.some((item) => item.id === BUNDLED_TEST_SOURCE_ID) ? '重置国内内置测试源' : '一键添加国内内置测试源'}
-                </button>
               </div>
               {lanNotice && <p className="success" role="status">{lanNotice}</p>}
             </div>
@@ -197,7 +191,7 @@ export function Sources({
 
       <section className="panel">
         <h2>{tv ? '手动添加配置（备用）' : '添加配置'}</h2>
-        <p className="muted">选择包含自有或已获授权媒体的 TVBox JSON、M3U 或 TXT 文件，或一键加载内置公开测试源。</p>
+        <p className="muted">导入自有或已获授权的媒体配置。公开测试源需要手动确认启用。</p>
         <form className="source-form" onSubmit={fromAddress}>
           <label htmlFor="source-url">配置或直播列表地址（支持 HTTP / HTTPS）</label>
           <div className="search-bar">
@@ -222,11 +216,9 @@ export function Sources({
         />
         <div className="home-actions">
           <button disabled={busy} onClick={() => file.current?.click()}>选择本地文件</button>
-          {!hasNativePush && (
-            <button disabled={busy} onClick={loadBundledTestSource}>
-              {sources.some((item) => item.id === BUNDLED_TEST_SOURCE_ID) ? '重置内置测试源' : '一键添加内置测试源'}
-            </button>
-          )}
+          <button disabled={busy} onClick={loadBundledTestSource}>
+            一键导入测试源
+          </button>
         </div>
         {error && <p className="alert" role="alert">{error}</p>}
         {notice && <p className="success" role="status">{notice}</p>}
@@ -249,12 +241,16 @@ export function Sources({
                   <div className="source-actions">
                     <button
                       disabled={busy}
-                      onClick={() =>
+                      onClick={() => {
+                        if (source.id === TEST_SOURCE_ID && !enabled) {
+                          loadBundledTestSource()
+                          return
+                        }
                         updateSources(
                           sources.map((item) => (item.id === source.id ? { ...item, enabled: !enabled } : item)),
                           `已${enabled ? '停用' : '启用'}「${source.name}」。`
                         )
-                      }
+                      }}
                     >
                       {enabled ? '停用' : '启用'}
                     </button>
@@ -289,7 +285,7 @@ export function Sources({
       <details className="license">
         <summary>免责声明与开源许可证</summary>
         <p className="muted" style={{ margin: '.6rem 0' }}>
-          免责声明：本应用仅为本地媒体播放与配置管理工具，不托管、不存储、不分发任何音视频内容。内置示例测试源仅用于技术调试与功能演示，请严格遵守所在地法律法规，仅使用自有或已获合法授权的媒体源，禁止用于商业或侵权用途。
+          测试清单中的地址由第三方提供。请核实素材的使用权限，仅使用自有或已获合法授权的媒体源。
         </p>
         <pre>{projectLicense}</pre>
       </details>

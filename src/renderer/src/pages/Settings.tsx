@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { NavLink } from 'react-router-dom'
+import { TEST_SOURCE_NOTICE } from '@shared/testSource'
 import type { AppSettings, ConfigSource, ParseInfo, ParseTestResult, PlayerInfo } from '@shared/types'
 import { useApp } from '@/store/useApp'
 import { Switch } from '@/components/Switch'
@@ -53,6 +54,20 @@ export function Settings(): JSX.Element {
     if (!name.trim()) setName(guessName(picked))
   }
 
+  async function enableTestSource(): Promise<void> {
+    if (!window.confirm(TEST_SOURCE_NOTICE)) return
+    setAdding(true)
+    try {
+      await window.api.sources.enableTest()
+      await refreshAll()
+      notify('公开测试源已导入并启用，可在「影视源」或「电视直播」中查看。', 'success')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'danger')
+    } finally {
+      setAdding(false)
+    }
+  }
+
   async function remove(source: ConfigSource): Promise<void> {
     if (!window.confirm(`确定要删除配置源「${source.name}」吗？该操作不影响磁盘上的原始文件。`)) return
     await window.api.sources.remove(source.id)
@@ -73,6 +88,10 @@ export function Settings(): JSX.Element {
   }
 
   async function toggle(source: ConfigSource, enabled: boolean): Promise<void> {
+    if (enabled && source.kind === 'bundled') {
+      await enableTestSource()
+      return
+    }
     await window.api.sources.update(source.id, { enabled })
     await refreshAll()
   }
@@ -124,6 +143,9 @@ export function Settings(): JSX.Element {
               <button type="button" className="btn btn-primary" disabled={adding} onClick={() => void add()}>
                 {adding ? <span className="spin" /> : '+'} 添加
               </button>
+              <button type="button" className="btn" disabled={adding} onClick={() => void enableTestSource()}>
+                一键导入测试源
+              </button>
             </div>
           </div>
 
@@ -165,11 +187,13 @@ export function Settings(): JSX.Element {
                       <div className="list-row-main">
                         <div className="list-row-title">
                           <span className="truncate">{source.name}</span>
-                          <span className="tag tag-outline">{source.kind === 'url' ? '订阅' : '本地'}</span>
+                          <span className="tag tag-outline">
+                            {source.kind === 'bundled' ? '内置' : source.kind === 'url' ? '订阅' : '本地'}
+                          </span>
                           {source.error ? <span className="tag tag-danger">异常</span> : null}
                         </div>
                         <div className="list-row-sub truncate" title={source.url}>
-                          {source.url}
+                          {source.kind === 'bundled' ? '第三方测试配置' : source.url}
                         </div>
                       </div>
                       <span className="fs-12 text-3 nowrap">
@@ -185,13 +209,15 @@ export function Settings(): JSX.Element {
                         >
                           {syncing[source.id] ? <span className="spin" /> : <Icon name="refresh" size={13} />} 同步
                         </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => setEditing({ id: source.id, name: source.name, url: source.url })}
-                        >
-                          编辑
-                        </button>
+                        {source.kind !== 'bundled' && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => setEditing({ id: source.id, name: source.name, url: source.url })}
+                          >
+                            编辑
+                          </button>
+                        )}
                         <button type="button" className="btn btn-sm btn-danger" onClick={() => void remove(source)}>
                           删除
                         </button>

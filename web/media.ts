@@ -33,10 +33,8 @@ import type {
   SiteFilterCapability,
   Vod
 } from '../src/shared/types'
-import bundledPublicSourcesRaw from '../samples/public-sources.json?raw'
-
-export const BUNDLED_TEST_SOURCE_ID = 'bundled-public-sources'
-export const BUNDLED_TEST_SOURCE_VERSION = '2026-cn-v2'
+import bundledTestConfig from '../samples/public-sources.json?raw'
+import { TEST_SOURCE_CONSENT_VERSION, TEST_SOURCE_ID, TEST_SOURCE_NAME } from '../src/shared/testSource'
 
 export interface HomeSectionSpec {
   title: string
@@ -317,15 +315,14 @@ export function exportSource(source: Source): { name: string; mime: string; text
 }
 
 export function buildBundledTestSource(): Source {
-  const source = importSource(bundledPublicSourcesRaw, '公开测试源（国内直连优化）', undefined, {
-    id: BUNDLED_TEST_SOURCE_ID,
-    name: '公开测试源（国内直连优化）',
+  const source = importSource(bundledTestConfig, TEST_SOURCE_NAME, undefined, {
+    id: TEST_SOURCE_ID,
+    name: TEST_SOURCE_NAME,
     sites: [],
     playlists: [],
-    channels: [],
-    enabled: true
+    channels: []
   })
-  return { ...source, id: BUNDLED_TEST_SOURCE_ID, bundledVersion: BUNDLED_TEST_SOURCE_VERSION, enabled: true }
+  return { ...source, bundledVersion: TEST_SOURCE_CONSENT_VERSION }
 }
 
 export function matchHeaderRules(url: string, rules: HeaderRule[] = []): Record<string, string> {

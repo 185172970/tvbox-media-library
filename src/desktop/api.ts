@@ -66,6 +66,7 @@ import { getSettings, saveSettings } from '@services/settings'
 import { getSites, setSiteEnabled, setSitesEnabled, testSite } from '@services/sites'
 import {
   addSource,
+  enableTestSource,
   hydrate,
   listSources,
   removeSource,
@@ -145,6 +146,11 @@ export const desktopApi = {
       const result = await addSource(input)
       invalidateDerivedCaches()
       return result
+    },
+    enableTest: async (): Promise<void> => {
+      await ensureBooted()
+      await enableTestSource()
+      invalidateDerivedCaches()
     },
     update: async (
       id: string,

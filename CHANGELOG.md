@@ -1,5 +1,10 @@
 # 更新日志
 
+## v0.1.2
+
+- 各端均可一键导入原有公开测试源。确认使用权限后启用，首次启动保持关闭。
+- 旧版自动启用的测试配置需重新确认。Android 4.4 兼容版可在测试配置与自己的配置之间切换。
+
 ## v0.1.1
 
 - 新增 Apple Silicon（`macos-arm64.dmg`）与 Intel（`macos-x64.dmg`）安装包，配置和缓存保存在 macOS 的 Application Support 目录。

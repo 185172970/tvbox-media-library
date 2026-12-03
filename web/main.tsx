@@ -5,9 +5,6 @@ import { Catalog, MediaCard, MediaGrid } from './Catalog'
 import { Player } from './Player'
 import { Sources } from './Sources'
 import {
-  BUNDLED_TEST_SOURCE_ID,
-  BUNDLED_TEST_SOURCE_VERSION,
-  buildBundledTestSource,
   channelQueue,
   clearWebHomeCache,
   episodeQueue,
@@ -24,6 +21,7 @@ import {
 import type { ActiveMedia, Channel, Media, Source, WebHomeSection } from './media'
 import type { LanPushPayload } from './platform'
 import { parseScore } from '../src/shared/filterMeta'
+import { TEST_SOURCE_CONSENT_VERSION, TEST_SOURCE_ID } from '../src/shared/testSource'
 import type { HeaderRule, Line, Site } from '../src/shared/types'
 import { useRemote } from './remote'
 import { useSaved } from './storage'
@@ -289,7 +287,7 @@ function HomePage({
 
       {!sources.length && (
         <Empty title="还没有添加媒体源">
-          <p>导入 TVBox 配置或一键加载内置公开测试源，即可浏览推荐、点播和直播。</p>
+          <p>可以导入自有或已获授权的媒体配置，也可在核实使用权限后导入公开测试源。</p>
           <button className="primary" onClick={() => navigate('sources')}>前往添加来源</button>
         </Empty>
       )}
@@ -650,7 +648,12 @@ function App() {
   const [page, setPage] = useState<Page>(firstPage)
   const [catalogVisited, setCatalogVisited] = useState(false)
   const [quickSearch, setQuickSearch] = useState<{ keyword: string; seq: number }>({ keyword: '', seq: 0 })
-  const [sources, saveSources] = useSaved<Source[]>('tvbox:sources', [])
+  const [storedSources, saveSources] = useSaved<Source[]>('tvbox:sources', [])
+  const sources = useMemo(() => storedSources.map((source) => (
+    source.id === TEST_SOURCE_ID && source.bundledVersion !== TEST_SOURCE_CONSENT_VERSION && source.enabled !== false
+      ? { ...source, enabled: false }
+      : source
+  )), [storedSources])
   const [favorites, saveFavorites] = useSaved<Media[]>('tvbox:favorites', [])
   const [recent, saveRecent] = useSaved<ActiveMedia[]>('tvbox:recent', [])
   const [customEpg, saveCustomEpg] = useSaved<string>('tvbox:customEpg', '')
@@ -663,26 +666,15 @@ function App() {
   const sourcesRef = useRef(sources)
   sourcesRef.current = sources
 
-  // 首次启动自动装入中国大陆优化测试源；如果已有旧版内置测试源，则自动平滑升级为中国大陆优化版（不动用户的自定义源）。
+  // 暂停旧版本自动启用的测试源，待用户确认后才访问其地址。
   useEffect(() => {
+    if (sources.every((source, index) => source === storedSources[index])) return
     try {
-      const flagKey = 'tvbox:bundled-seeded-v2'
-      const existingBundled = sources.find((s) => s.id === BUNDLED_TEST_SOURCE_ID)
-      if (existingBundled && existingBundled.bundledVersion !== BUNDLED_TEST_SOURCE_VERSION) {
-        const upgraded = { ...buildBundledTestSource(), enabled: existingBundled.enabled ?? true }
-        localStorage.setItem(flagKey, '1')
-        saveSources(sources.map((s) => (s.id === BUNDLED_TEST_SOURCE_ID ? upgraded : s)))
-      } else if (sources.length === 0 && !localStorage.getItem(flagKey)) {
-        const bundled = buildBundledTestSource()
-        localStorage.setItem(flagKey, '1')
-        saveSources([bundled])
-      } else if (sources.length > 0 && !localStorage.getItem(flagKey)) {
-        localStorage.setItem(flagKey, '1')
-      }
+      saveSources(sources)
     } catch {
       // ignore storage errors
     }
-  }, [sources, saveSources])
+  }, [sources, storedSources, saveSources])
 
   const enabledSources = useMemo(() => sources.filter((source) => source.enabled !== false), [sources])
   const sites = useMemo(() => normalizedSites(enabledSources), [enabledSources])
@@ -811,7 +803,7 @@ function App() {
           if (payload.action === 'text' && payload.content?.trim()) {
             const label = payload.name?.trim() || '手机扫码推送配置'
             const cur = sourcesRef.current
-            const existing = cur.find((s) => !s.origin && s.name === label)
+            const existing = cur.find((s) => s.id !== TEST_SOURCE_ID && !s.origin && s.name === label)
             const nextSource = importSource(payload.content, label, undefined, existing)
             saveSources(existing ? cur.map((s) => (s.id === existing.id ? nextSource : s)) : [nextSource, ...cur])
             clearWebHomeCache()

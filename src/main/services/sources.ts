@@ -1,4 +1,5 @@
 import type { ConfigSource, HeaderRule, ParsedConfig } from '@shared/types'
+import { TEST_SOURCE_ID, TEST_SOURCE_NAME } from '@shared/testSource'
 import { nativeSetHeaderRules } from '@desktop/native'
 import { parseConfig, loadConfigSource } from './config'
 import { getSettings } from './settings'
@@ -95,6 +96,37 @@ export async function addSource(input: {
   list.push(source)
   await saveSources(list)
   return source
+}
+
+export async function enableTestSource(): Promise<void> {
+  const source: ConfigSource = {
+    id: TEST_SOURCE_ID,
+    name: TEST_SOURCE_NAME,
+    url: TEST_SOURCE_ID,
+    kind: 'bundled',
+    enabled: true,
+    lastSync: 0,
+    siteCount: 0,
+    liveCount: 0,
+    parseCount: 0
+  }
+  const parsed = await loadConfigSource(source)
+  const list = await listSources()
+  const idx = list.findIndex((entry) => entry.id === source.id)
+  const ready: ConfigSource = {
+    ...source,
+    lastSync: Date.now(),
+    siteCount: parsed.sites.length,
+    liveCount: parsed.lives.length,
+    parseCount: parsed.parses.length,
+    notice: parsed.notice,
+    raw: parsed.raw
+  }
+  if (idx >= 0) list[idx] = ready
+  else list.push(ready)
+  parsedCache.set(source.id, parsed)
+  await saveSources([...list])
+  syncProxyRules()
 }
 
 function guessName(url: string, kind: 'url' | 'file'): string {

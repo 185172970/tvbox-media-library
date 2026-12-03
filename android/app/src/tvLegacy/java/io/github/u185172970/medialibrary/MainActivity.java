@@ -35,6 +35,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -59,6 +61,9 @@ public class MainActivity extends Activity {
     private static final String PREF_NAME = "tvbox_legacy";
     private static final String KEY_CONFIG_JSON = "config_json";
     private static final String KEY_CUSTOM_EPG = "custom_epg";
+    private static final String KEY_USER_CONFIG_IMPORTED = "user_config_imported";
+    private static final String KEY_TEST_SOURCE_ENABLED = "test_source_enabled";
+    private volatile int configRevision;
 
     private static final class SiteDef {
         final String key;
@@ -213,29 +218,78 @@ public class MainActivity extends Activity {
     }
 
     private void loadInitialConfig() {
+        if (prefs.getBoolean(KEY_TEST_SOURCE_ENABLED, false)) {
+            parseConfigText(readBundledTestSource());
+            return;
+        }
         String saved = prefs.getString(KEY_CONFIG_JSON, "");
-        if (saved == null || saved.trim().isEmpty()) {
-            saved = readAsset("bundled-sources.json");
-            if (!saved.isEmpty()) prefs.edit().putString(KEY_CONFIG_JSON, saved).apply();
+        if (saved != null && !prefs.getBoolean(KEY_USER_CONFIG_IMPORTED, false) && isOldBundledConfig(saved)) {
+            parseConfigText("");
+            return;
         }
         parseConfigText(saved);
     }
 
-    private String readAsset(String name) {
-        try (InputStream in = getAssets().open(name)) {
+    private static boolean isOldBundledConfig(String saved) {
+        try {
+            // 旧版将出厂预置配置写入用户配置槽，只匹配该文件的完整内容。
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(saved.trim().getBytes(StandardCharsets.UTF_8));
+            return "F7MOMdcxve2dt3jEmA4GQJIEFJD5+Y2RQncGaLkaN3U=".equals(Base64.encodeToString(digest, Base64.NO_WRAP));
+        } catch (NoSuchAlgorithmException unavailable) {
+            return false;
+        }
+    }
+
+    private String readBundledTestSource() {
+        try (InputStream in = getAssets().open("bundled-sources.json")) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            byte[] buffer = new byte[4096];
+            int count;
+            while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
             return new String(out.toByteArray(), StandardCharsets.UTF_8);
-        } catch (Exception ignored) {
+        } catch (Exception unreadable) {
             return "";
         }
     }
 
+    private void setUserConfig(String content) {
+        prefs.edit().putString(KEY_CONFIG_JSON, content)
+                .putBoolean(KEY_USER_CONFIG_IMPORTED, true).putBoolean(KEY_TEST_SOURCE_ENABLED, false).apply();
+        parseConfigText(content);
+    }
+
+    private void toggleBundledTestSource() {
+        if (prefs.getBoolean(KEY_TEST_SOURCE_ENABLED, false)) {
+            prefs.edit().putBoolean(KEY_TEST_SOURCE_ENABLED, false).apply();
+            loadInitialConfig();
+            showHome();
+            showBanner("已退出测试配置，已恢复原有配置。");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("一键导入测试源")
+                .setMessage("测试配置含第三方点播、直播和节目表地址。启用后，使用相关功能时会访问这些地址。"
+                        + "请先核实内容使用权限，仅在确认有权使用时继续。原有配置会保留，可随时切回。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认导入并启用", (dialog, which) -> {
+                    String bundled = readBundledTestSource();
+                    if (bundled.isEmpty()) {
+                        showBanner("读取内置测试配置失败。");
+                        return;
+                    }
+                    prefs.edit().putBoolean(KEY_TEST_SOURCE_ENABLED, true).apply();
+                    parseConfigText(bundled);
+                    showHome();
+                    showBanner("已启用测试配置。可在首页切回我的配置。");
+                }).show();
+    }
+
     private void parseConfigText(String text) {
+        configRevision++;
         sites.clear();
         lives.clear();
+        liveQueue.clear();
         epgUrls.clear();
         headerRules.clear();
         String customEpg = prefs.getString(KEY_CUSTOM_EPG, "");
@@ -246,8 +300,7 @@ public class MainActivity extends Activity {
 
         if (!trimmed.startsWith("{")) {
             // M3U / TXT 直播文本直接解析
-            liveQueue.clear();
-            liveQueue.addAll(parseLiveChannels(trimmed));
+            liveQueue.addAll(parseLiveChannels(trimmed, epgUrls));
             return;
         }
         try {
@@ -319,18 +372,12 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         addBigTile(row, "看电视直播", "上下切台 · 节目表", 0xFF193A38, new Runnable() { @Override public void run() { showLive(); } });
-        addBigTile(row, "点播浏览", sites.size() + " 个公开源", 0xFF1D3147, new Runnable() { @Override public void run() { showVod(""); } });
+        addBigTile(row, "点播浏览", sites.size() + " 个点播源", 0xFF1D3147, new Runnable() { @Override public void run() { showVod(""); } });
         addBigTile(row, "手机扫码配源", "推链接 / JSON / 搜片", 0xFF2B2745, new Runnable() { @Override public void run() { showQrConfig(); } });
-        addBigTile(row, "重置国内测试源", "恢复默认配置", 0xFF1B2735, new Runnable() {
-            @Override public void run() {
-                String bundled = readAsset("bundled-sources.json");
-                prefs.edit().putString(KEY_CONFIG_JSON, bundled).apply();
-                parseConfigText(bundled);
-                liveQueue.clear();
-                showBanner("已恢复国内直连测试源（" + sites.size() + " 个点播源 · " + lives.size() + " 个直播源）");
-                showHome();
-            }
-        });
+        boolean testing = prefs.getBoolean(KEY_TEST_SOURCE_ENABLED, false);
+        addBigTile(row, testing ? "切回我的配置" : "一键导入测试源",
+                testing ? "当前已启用测试配置" : "第三方地址，确认后启用", 0xFF1B2735,
+                this::toggleBundledTestSource);
         box.addView(row);
 
         TextView note = new TextView(this);
@@ -619,13 +666,17 @@ public class MainActivity extends Activity {
             return;
         }
         state.setText("正在读取直播频道列表…");
+        final int requestedRevision = configRevision;
+        final List<LiveDef> requestedSources = new ArrayList<>(lives);
         io.execute(new Runnable() {
             @Override public void run() {
                 final Map<String, LegacyPlaybackSession.Entry> merged = new LinkedHashMap<>();
-                for (LiveDef live : lives) {
+                final List<String> playlistEpgUrls = new ArrayList<>();
+                for (LiveDef live : requestedSources) {
+                    if (requestedRevision != configRevision) return;
                     try {
                         SourceReader.Result res = SourceReader.read(live.url, null, 10_000);
-                        List<LegacyPlaybackSession.Entry> parsed = parseLiveChannels(res.text);
+                        List<LegacyPlaybackSession.Entry> parsed = parseLiveChannels(res.text, playlistEpgUrls);
                         for (LegacyPlaybackSession.Entry ch : parsed) {
                             LegacyPlaybackSession.Entry ex = merged.get(ch.key);
                             if (ex == null) {
@@ -639,6 +690,8 @@ public class MainActivity extends Activity {
                 }
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
+                        if (requestedRevision != configRevision) return;
+                        for (String url : playlistEpgUrls) if (!epgUrls.contains(url)) epgUrls.add(url);
                         liveQueue.clear();
                         liveQueue.addAll(merged.values());
                         adapter.notifyDataSetChanged();
@@ -651,7 +704,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private List<LegacyPlaybackSession.Entry> parseLiveChannels(String text) {
+    private List<LegacyPlaybackSession.Entry> parseLiveChannels(String text, List<String> playlistEpgUrls) {
         Map<String, LegacyPlaybackSession.Entry> map = new LinkedHashMap<>();
         if (text == null) return Collections.emptyList();
         boolean isM3u = text.contains("#EXTINF");
@@ -671,7 +724,7 @@ public class MainActivity extends Activity {
                         String k = m.group(1).toLowerCase(Locale.ROOT);
                         if (k.equals("x-tvg-url") || k.equals("url-tvg")) {
                             for (String u : m.group(2).split("[,;\\s]+")) {
-                                if (u.startsWith("http") && !epgUrls.contains(u)) epgUrls.add(u);
+                                if (u.startsWith("http") && !playlistEpgUrls.contains(u)) playlistEpgUrls.add(u);
                             }
                         }
                     }
@@ -820,11 +873,9 @@ public class MainActivity extends Activity {
         if ("text".equals(action)) {
             final String content = payload.optString("content", "").trim();
             if (content.isEmpty()) return;
-            prefs.edit().putString(KEY_CONFIG_JSON, content).apply();
-            parseConfigText(content);
-            if (content.startsWith("{")) liveQueue.clear();
             runOnUiThread(new Runnable() {
                 @Override public void run() {
+                    setUserConfig(content);
                     showBanner("手机推送配置已生效（" + sites.size() + " 点播源 · " + (lives.size() + (liveQueue.isEmpty() ? 0 : 1)) + " 直播）");
                     if ("home".equals(currentTab)) showHome();
                 }
@@ -838,11 +889,9 @@ public class MainActivity extends Activity {
                 @Override public void run() {
                     try {
                         SourceReader.Result res = SourceReader.read(u, null, 15_000);
-                        prefs.edit().putString(KEY_CONFIG_JSON, res.text).apply();
-                        parseConfigText(res.text);
-                        if (res.text.trim().startsWith("{")) liveQueue.clear();
                         runOnUiThread(new Runnable() {
                             @Override public void run() {
+                                setUserConfig(res.text);
                                 showBanner("已拉取手机推送的订阅（" + sites.size() + " 点播源 · " + lives.size() + " 直播源）");
                                 if ("home".equals(currentTab)) showHome();
                             }
