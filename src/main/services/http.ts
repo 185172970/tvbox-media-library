@@ -187,26 +187,4 @@ function sanitizeLooseJson(text: string): string {
   return out
 }
 
-/** 按 host 通配规则匹配请求头，支持 *.example.com */
-export function matchHeaderRules(
-  url: string,
-  rules: Array<{ host: string; header: Record<string, string> }>
-): Record<string, string> {
-  let host = ''
-  try {
-    host = new URL(url).host
-  } catch {
-    return {}
-  }
-  const merged: Record<string, string> = {}
-  for (const rule of rules) {
-    const pattern = rule.host?.trim()
-    if (!pattern) continue
-    const re = new RegExp(
-      '^' + pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$',
-      'i'
-    )
-    if (re.test(host)) Object.assign(merged, rule.header ?? {})
-  }
-  return merged
-}
+export { matchHeaderRules } from '@shared/headerRules'

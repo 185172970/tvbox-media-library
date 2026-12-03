@@ -1,3 +1,4 @@
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import type {
   AiFrame,
   AiSummaryInput,
@@ -62,7 +63,7 @@ import {
 } from '@services/parse'
 import { detectPlayers, openInPlayer } from '@services/player'
 import { cancelSearch, searchAll } from '@services/search'
-import { getSettings, saveSettings } from '@services/settings'
+import { getSettings, saveSettings, type SettingsPatch } from '@services/settings'
 import { getSites, setSiteEnabled, setSitesEnabled, testSite } from '@services/sites'
 import {
   addSource,
@@ -77,11 +78,13 @@ import {
 import { flushStore } from '@services/store'
 import {
   initNativeProxy,
+  isTauriRuntime,
   nativeAppInfo,
   nativeOpenExternal,
   nativePickFile,
   nativeWindowGetTop,
-  nativeWindowSetTop
+  nativeWindowSetTop,
+  prepareDesktopClose
 } from './native'
 
 const searchListeners = new Set<(progress: SearchProgress) => void>()
@@ -130,7 +133,7 @@ export const desktopApi = {
       await ensureBooted()
       return getSettings()
     },
-    set: async (patch: Partial<AppSettings>): Promise<AppSettings> => {
+    set: async (patch: SettingsPatch): Promise<AppSettings> => {
       await ensureBooted()
       return saveSettings(patch)
     }
@@ -381,8 +384,23 @@ export type DesktopApi = typeof desktopApi
 export function installDesktopApi(): void {
   if (typeof window === 'undefined') return
   ;(window as unknown as { api: DesktopApi }).api = desktopApi
-  window.addEventListener('beforeunload', () => {
-    void flushStore()
-  })
+  if (isTauriRuntime()) {
+    const desktop = getCurrentWindow()
+    let closing = false
+    void desktop.onCloseRequested(async (event) => {
+      event.preventDefault()
+      if (closing) return
+      closing = true
+      try {
+        await prepareDesktopClose()
+        await flushStore()
+        await desktop.destroy()
+      } catch (err) {
+        closing = false
+        console.error('[store] 关闭前保存失败', err)
+        window.alert('保存应用数据失败，请检查磁盘空间或写入权限后重试关闭。')
+      }
+    }).catch((err) => console.error('[store] 无法监听窗口关闭', err))
+  }
   void ensureBooted()
 }

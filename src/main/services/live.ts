@@ -1,4 +1,3 @@
-import { nativeReadTextFile } from '@desktop/native'
 import type { LiveGroupEntry, LiveResult, LiveSourceStat, ParsedConfig } from '@shared/types'
 import { parseLiveContent } from '@shared/livePlaylist'
 import type { RawChannel } from '@shared/livePlaylist'
@@ -16,13 +15,6 @@ import { getParsed, listSources } from './sources'
  *   · txt —— 国内常见的「分组名,#genre#」开头，随后每行「频道名,地址」
  * type 字段只能当提示，实际以内容判断（配置写错了也能用）。
  */
-
-async function readSource(source: { url: string }, timeout: number): Promise<string> {
-  if (isHttpUrl(source.url)) return fetchText(source.url, { timeout })
-  // 本地文件：支持 file:/// 与 Windows 盘符路径
-  const path = source.url.replace(/^file:\/\/\/?/i, '')
-  return nativeReadTextFile(decodeURIComponent(path))
-}
 
 /** 合并同一频道的多条线路：同名频道收成一张卡，卡上列出来自哪些源 */
 function mergeChannels(raw: Array<RawChannel & { source: string }>): LiveGroupEntry[] {
@@ -70,7 +62,7 @@ export function collectLiveSources(parsed: ParsedConfig[]): Array<{ name: string
   for (const config of parsed) {
     for (const live of config.lives) {
       const url = (live.url ?? '').trim()
-      if (!url || seen.has(url)) continue
+      if (!isHttpUrl(url) || seen.has(url)) continue
       seen.add(url)
       out.push({ name: live.name || url, url })
     }
@@ -110,7 +102,7 @@ export async function loadLive(force = false): Promise<LiveResult> {
   await Promise.all(
     sources.map(async (source) => {
       try {
-        const text = await readSource(source, settings.timeout)
+        const text = await fetchText(source.url, { timeout: settings.timeout })
         const channels = parseLiveContent(text)
         if (!channels.length) {
           stats.push({ ...source, channels: 0, error: '没有解析出任何频道，格式可能不兼容' })

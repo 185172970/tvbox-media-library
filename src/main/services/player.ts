@@ -10,6 +10,7 @@ export const DEFAULT_PREFER = [
   'PotPlayer',
   'mpv',
   'VLC',
+  'IINA',
   'MPC-HC',
   'MPC-BE',
   'KMPlayer',

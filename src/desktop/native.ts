@@ -32,6 +32,17 @@ export interface ProxyInfo {
 
 let proxyBaseUrl = ''
 
+const closeTasks = new Set<() => void | Promise<void>>()
+
+export function onDesktopClose(task: () => void | Promise<void>): () => void {
+  closeTasks.add(task)
+  return () => { closeTasks.delete(task) }
+}
+
+export async function prepareDesktopClose(): Promise<void> {
+  await Promise.all([...closeTasks].map((task) => task()))
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)
 }
@@ -69,8 +80,9 @@ export function getProxyBaseUrl(): string {
 export async function toProxyUrl(url: string, referer?: string): Promise<string> {
   const raw = (url ?? '').trim()
   if (!isTauriRuntime() || !/^https?:\/\//i.test(raw)) return raw
-  if (proxyBaseUrl && raw.startsWith(`${proxyBaseUrl}/proxy?`)) return raw
-  return (await invoke<string | null>('native_proxy_link', { url: raw, referer })) ?? raw
+  const signed = await invoke<string | null>('native_proxy_link', { url: raw, referer })
+  if (!signed) throw new Error('媒体代理仅接受可用的公网 HTTP/HTTPS 地址')
+  return signed
 }
 
 export async function nativeHttpRequest(req: NativeHttpRequest): Promise<NativeHttpResponse> {
@@ -89,10 +101,35 @@ export async function nativeHttpRequest(req: NativeHttpRequest): Promise<NativeH
       redirect: 'follow',
       signal: controller.signal
     })
-    const buf = new Uint8Array(await res.arrayBuffer())
-    const sliced = req.maxBytes && buf.length > req.maxBytes ? buf.subarray(0, req.maxBytes) : buf
+    const limit = Math.max(0, Math.min(req.maxBytes ?? 16 * 1024 * 1024, 16 * 1024 * 1024))
+    const reader = res.body?.getReader()
+    const chunks: Uint8Array[] = []
+    let size = 0
+    if (reader) {
+      try {
+        while (limit > 0) {
+          const { done, value } = await reader.read()
+          if (done) break
+          const remaining = limit - size
+          if (value.length > remaining && req.maxBytes === undefined) {
+            throw new Error(`响应超过 ${limit} 字节上限`)
+          }
+          const chunk = value.subarray(0, remaining)
+          chunks.push(chunk)
+          size += chunk.length
+          if (req.maxBytes !== undefined && size === limit) break
+        }
+      } finally {
+        await reader.cancel().catch(() => undefined)
+        reader.releaseLock()
+      }
+    }
     let bin = ''
-    for (let i = 0; i < sliced.length; i++) bin += String.fromCharCode(sliced[i])
+    for (const chunk of chunks) {
+      for (let i = 0; i < chunk.length; i += 8192) {
+        bin += String.fromCharCode(...chunk.subarray(i, i + 8192))
+      }
+    }
     const headers: Record<string, string> = {}
     res.headers.forEach((v, k) => {
       headers[k.toLowerCase()] = v

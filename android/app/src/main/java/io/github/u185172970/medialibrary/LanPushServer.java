@@ -2,7 +2,10 @@ package io.github.u185172970.medialibrary;
 
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.os.SystemClock;
 import android.util.Base64;
+import android.util.JsonReader;
+import android.util.JsonToken;
 
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.EncodeHintType;
@@ -16,25 +19,31 @@ import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.security.MessageDigest;
-import java.security.SecureRandom;
-import android.os.SystemClock;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Lightweight local HTTP server for TVBox-style phone QR scan configuration push.
@@ -48,23 +57,28 @@ final class LanPushServer {
 
     private static final int PORT_START = 9978;
     private static final int PORT_END = 9988;
-    private static final int MAX_BODY_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_BODY_BYTES = 4 * 1024 * 1024;
+    private static final int MAX_HEADER_BYTES = 16 * 1024;
+    private static final long PAIRING_WINDOW_MS = 5 * 60 * 1000L;
 
     private final PushListener onPush;
-    private final ExecutorService workers = Executors.newCachedThreadPool();
+    private final ThreadPoolExecutor workers = new ThreadPoolExecutor(
+            2, 2, 15, TimeUnit.SECONDS, new SynchronousQueue<>());
+    private final Set<Socket> clients = Collections.newSetFromMap(new ConcurrentHashMap<Socket, Boolean>());
     private volatile ServerSocket serverSocket;
     private volatile boolean running;
     private volatile int boundPort = -1;
-    private static final long PAIRING_WINDOW_MS = 5 * 60 * 1000L;
     private final SecureRandom random = new SecureRandom();
     private String pairingToken;
     private long pairingExpiresAt;
+    private long nextPushAt;
 
     private synchronized String newPairingToken() {
         byte[] bytes = new byte[24];
         random.nextBytes(bytes);
         pairingToken = Base64.encodeToString(bytes, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
         pairingExpiresAt = SystemClock.elapsedRealtime() + PAIRING_WINDOW_MS;
+        nextPushAt = 0;
         return pairingToken;
     }
 
@@ -75,11 +89,20 @@ final class LanPushServer {
                                          supplied.getBytes(StandardCharsets.UTF_8));
     }
 
-    LanPushServer(PushListener onPush) {
-        this.onPush = onPush;
+    private synchronized boolean canPushNow() {
+        long now = SystemClock.elapsedRealtime();
+        if (now < nextPushAt) return false;
+        nextPushAt = now + 750;
+        return true;
     }
 
-    synchronized boolean ensureStarted() {
+    LanPushServer(PushListener onPush) {
+        this.onPush = onPush;
+        workers.allowCoreThreadTimeOut(true);
+    }
+
+    private synchronized boolean ensureStarted() {
+        if (workers.isShutdown()) return false;
         if (running && serverSocket != null && !serverSocket.isClosed()) return true;
         for (int port = PORT_START; port <= PORT_END; port++) {
             try {
@@ -87,7 +110,7 @@ final class LanPushServer {
                 serverSocket = socket;
                 boundPort = port;
                 running = true;
-                workers.execute(() -> acceptLoop(socket));
+                new Thread(() -> acceptLoop(socket), "lan-push-listener").start();
                 return true;
             } catch (IOException ignored) {
                 // Try next port.
@@ -108,6 +131,7 @@ final class LanPushServer {
             } catch (IOException ignored) {
             }
         }
+        for (Socket client : clients) closeClient(client);
         workers.shutdownNow();
     }
 
@@ -134,20 +158,44 @@ final class LanPushServer {
         while (running && !socket.isClosed()) {
             try {
                 Socket client = socket.accept();
-                workers.execute(() -> handleClient(client));
+                clients.add(client);
+                try {
+                    if (!running) {
+                        closeClient(client);
+                        continue;
+                    }
+                    workers.execute(() -> {
+                        try {
+                            handleClient(client);
+                        } finally {
+                            closeClient(client);
+                        }
+                    });
+                } catch (RejectedExecutionException overloaded) {
+                    closeClient(client);
+                }
             } catch (IOException ignored) {
                 if (!running) break;
             }
         }
     }
 
+    private void closeClient(Socket client) {
+        clients.remove(client);
+        try {
+            client.close();
+        } catch (IOException ignored) {
+        }
+    }
+
     private void handleClient(Socket client) {
         try (Socket s = client) {
-            s.setSoTimeout(15_000);
+            s.setSoTimeout(5_000);
+            long headerDeadline = SystemClock.elapsedRealtime() + 5_000;
             BufferedInputStream in = new BufferedInputStream(s.getInputStream());
             OutputStream out = s.getOutputStream();
 
-            String requestLine = readLine(in);
+            String requestLine = readLine(in, 4096, headerDeadline);
             if (requestLine == null || requestLine.isEmpty()) return;
             String[] parts = requestLine.split(" ");
             if (parts.length < 2) return;
@@ -157,17 +205,26 @@ final class LanPushServer {
             if (qIdx >= 0) path = path.substring(0, qIdx);
 
             Map<String, String> headers = new HashMap<>();
-            String line;
-            while ((line = readLine(in)) != null && !line.isEmpty()) {
+            int remaining = MAX_HEADER_BYTES - requestLine.length();
+            for (;;) {
+                String line = readLine(in, remaining, headerDeadline);
+                if (line == null) return;
+                if (line.isEmpty()) break;
+                remaining -= line.length() + 2;
                 int colon = line.indexOf(':');
-                if (colon > 0) {
-                    headers.put(line.substring(0, colon).trim().toLowerCase(Locale.ROOT),
-                            line.substring(colon + 1).trim());
-                }
+                if (colon <= 0) return;
+                String key = line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+                String value = line.substring(colon + 1).trim();
+                if (headers.put(key, value) != null || remaining <= 0) return;
             }
 
-            if ("OPTIONS".equals(method)) {
-                writeResponse(out, 204, "No Content", "text/plain", new byte[0]);
+            String localAddress = s.getLocalAddress().getHostAddress();
+            String expectedHost = (localAddress.indexOf(':') < 0 ? localAddress : "[" + localAddress + "]")
+                    + ":" + s.getLocalPort();
+            String origin = headers.get("origin");
+            if (!expectedHost.equals(headers.get("host"))
+                    || (origin != null && !("http://" + expectedHost).equals(origin))) {
+                writeJson(out, 403, "{\"ok\":false,\"error\":\"推送地址与配对二维码不一致。\"}");
                 return;
             }
 
@@ -183,7 +240,8 @@ final class LanPushServer {
             }
 
             if ("POST".equals(method) && "/api/push".equals(path)) {
-                if (!isPaired(headers.get("x-tvbox-pairing"))) {
+                String supplied = headers.get("x-tvbox-pairing");
+                if (!isPaired(supplied)) {
                     writeJson(out, 403, "{\"ok\":false,\"error\":\"未配对或已过期，请在电视上刷新二维码再扫描。\"}");
                     return;
                 }
@@ -193,22 +251,29 @@ final class LanPushServer {
                     if (cl != null) contentLength = Integer.parseInt(cl);
                 } catch (NumberFormatException ignored) {
                 }
-                if (contentLength <= 0 || contentLength > MAX_BODY_BYTES) {
-                    writeJson(out, 400, "{\"ok\":false,\"error\":\"请求体为空或超过 8MB 限制\"}");
+                String contentType = headers.get("content-type");
+                if (contentLength <= 0 || contentLength > MAX_BODY_BYTES || headers.containsKey("transfer-encoding")
+                        || contentType == null || !"application/json".equalsIgnoreCase(contentType.split(";", 2)[0].trim())) {
+                    writeJson(out, 400, "{\"ok\":false,\"error\":\"需要 4 MB 以内的 JSON 请求。\"}");
                     return;
                 }
-                byte[] body = readExact(in, contentLength);
+                if (!canPushNow()) {
+                    writeJson(out, 429, "{\"ok\":false,\"error\":\"推送过于频繁，请稍后重试。\"}");
+                    return;
+                }
                 try {
-                    JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
-                    String action = payload.optString("action", "").trim();
-                    if (!"url".equals(action) && !"text".equals(action) && !"epg".equals(action) && !"search".equals(action)) {
-                        writeJson(out, 400, "{\"ok\":false,\"error\":\"不支持的推送操作\"}");
+                    s.setSoTimeout(10_000);
+                    long bodyDeadline = SystemClock.elapsedRealtime() + 10_000;
+                    LimitedBody body = new LimitedBody(in, contentLength, bodyDeadline);
+                    JSONObject payload = readPayload(body);
+                    if (!isPaired(supplied)) {
+                        writeJson(out, 403, "{\"ok\":false,\"error\":\"配对已过期，请刷新后重试。\"}");
                         return;
                     }
                     onPush.onPush(payload);
                     writeJson(out, 200, "{\"ok\":true,\"message\":\"已推送到电视端，请查看电视屏幕\"}");
                 } catch (Exception err) {
-                    writeJson(out, 400, "{\"ok\":false,\"error\":" + JSONObject.quote("JSON 格式无效：" + err.getMessage()) + "}");
+                    writeJson(out, 400, "{\"ok\":false,\"error\":\"推送内容不完整或格式无效。\"}");
                 }
                 return;
             }
@@ -218,34 +283,78 @@ final class LanPushServer {
         }
     }
 
-    private static String readLine(InputStream in) throws IOException {
+    private static String readLine(InputStream in, int limit, long deadline) throws IOException {
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
-        int b;
-        while ((b = in.read()) != -1) {
-            if (b == '\n') break;
+        for (int size = 0; size <= limit; size++) {
+            if (SystemClock.elapsedRealtime() >= deadline) throw new SocketTimeoutException();
+            int b = in.read();
+            if (b == -1) return null;
+            if (b == '\n') return new String(buf.toByteArray(), StandardCharsets.US_ASCII);
             if (b != '\r') buf.write(b);
-            if (buf.size() > 16_384) break;
         }
-        if (b == -1 && buf.size() == 0) return null;
-        return new String(buf.toByteArray(), StandardCharsets.UTF_8);
+        throw new IOException("HTTP header too large");
     }
 
-    private static byte[] readExact(InputStream in, int length) throws IOException {
-        byte[] data = new byte[length];
-        int offset = 0;
-        while (offset < length) {
-            int n = in.read(data, offset, length - offset);
-            if (n == -1) break;
-            offset += n;
+    private static final class LimitedBody extends InputStream {
+        private final InputStream stream;
+        private final long deadline;
+        private int remaining;
+
+        LimitedBody(InputStream stream, int length, long deadline) {
+            this.stream = stream;
+            this.remaining = length;
+            this.deadline = deadline;
         }
-        if (offset == length) return data;
-        byte[] trimmed = new byte[offset];
-        System.arraycopy(data, 0, trimmed, 0, offset);
-        return trimmed;
+
+        @Override public int read(byte[] buffer, int offset, int length) throws IOException {
+            if (length == 0) return 0;
+            if (remaining == 0) return -1;
+            if (SystemClock.elapsedRealtime() >= deadline) throw new SocketTimeoutException();
+            int count = stream.read(buffer, offset, Math.min(length, remaining));
+            if (count < 0) throw new IOException("Incomplete request body");
+            remaining -= count;
+            return count;
+        }
+
+        @Override public int read() throws IOException {
+            byte[] single = new byte[1];
+            return read(single, 0, 1) == -1 ? -1 : single[0] & 0xff;
+        }
+    }
+
+    private static JSONObject readPayload(InputStream body) throws Exception {
+        JsonReader reader = new JsonReader(new InputStreamReader(body, StandardCharsets.UTF_8));
+        JSONObject payload = new JSONObject();
+        reader.beginObject();
+        while (reader.hasNext()) {
+            String key = reader.nextName();
+            if (payload.has(key) || reader.peek() != JsonToken.STRING) throw new IOException("Invalid field");
+            int limit;
+            switch (key) {
+                case "action": limit = 16; break;
+                case "name": case "keyword": limit = 256; break;
+                case "url": limit = 8192; break;
+                case "content": limit = MAX_BODY_BYTES; break;
+                default: throw new IOException("Unknown field");
+            }
+            String value = reader.nextString();
+            if (value.length() > limit) throw new IOException("Field too large");
+            payload.put(key, value);
+        }
+        reader.endObject();
+        if (reader.peek() != JsonToken.END_DOCUMENT) throw new IOException("Trailing data");
+        String action = payload.optString("action");
+        if ("text".equals(action) && !payload.optString("content").trim().isEmpty()) return payload;
+        if ("search".equals(action) && !payload.optString("keyword").trim().isEmpty()) return payload;
+        if ("url".equals(action) || "epg".equals(action)) {
+            URL url = new URL(payload.optString("url").trim());
+            if (SourceReader.isHttpProtocol(url.getProtocol()) && !url.getHost().isEmpty()) return payload;
+        }
+        throw new IOException("Invalid push action");
     }
 
     private static void writeJson(OutputStream out, int code, String json) throws IOException {
-        writeResponse(out, code, code == 200 ? "OK" : code == 403 ? "Forbidden" : "Bad Request",
+        writeResponse(out, code, code == 200 ? "OK" : code == 403 ? "Forbidden" : code == 429 ? "Too Many Requests" : "Bad Request",
                 "application/json; charset=utf-8", json.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -255,6 +364,7 @@ final class LanPushServer {
                 + "Content-Length: " + body.length + "\r\n"
                 + "Referrer-Policy: no-referrer\r\n"
                 + "X-Content-Type-Options: nosniff\r\n"
+                + "X-Frame-Options: DENY\r\n"
                 + "Cache-Control: no-store\r\n"
                 + "Connection: close\r\n\r\n";
         out.write(header.getBytes(StandardCharsets.UTF_8));
@@ -423,6 +533,7 @@ final class LanPushServer {
                 async function pickFile(input) {
                   const file = input.files && input.files[0];
                   if (!file) return;
+                  if (file.size > 4 * 1024 * 1024) return show('m-text', false, '请选择 4 MB 以内的文件。');
                   if (!document.getElementById('t-name').value.trim()) {
                     document.getElementById('t-name').value = file.name.replace(/\\.[^.]+$/, '');
                   }

@@ -1,72 +1,81 @@
 import { nativeStoreRead, nativeStoreWrite } from '@desktop/native'
 
-/**
- * 极简 JSON 文件存储：内存缓存 + 防抖落盘至 Tauri 便携 data/ 目录。
- */
-
+/** JSON 文件存储：共享首次读取，更新内存后按名称串行落盘。 */
 const memory = new Map<string, unknown>()
+const reads = new Map<string, Promise<unknown>>()
 const dirty = new Set<string>()
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
-const inFlight = new Map<string, Promise<void>>()
+const writes = new Map<string, Promise<void>>()
+const updates = new Set<Promise<unknown>>()
 const DEBOUNCE_MS = 200
 
 export async function readStore<T>(name: string, fallback: T): Promise<T> {
   if (memory.has(name)) return memory.get(name) as T
-  try {
-    const text = await nativeStoreRead(name)
-    if (memory.has(name)) return memory.get(name) as T
-    if (!text) {
-      memory.set(name, fallback)
-      return fallback
-    }
-    const data = JSON.parse(text) as T
-    memory.set(name, data)
-    return data
-  } catch {
-    if (memory.has(name)) return memory.get(name) as T
-    memory.set(name, fallback)
-    return fallback
+  let reading = reads.get(name)
+  if (!reading) {
+    reading = nativeStoreRead(name).then((text) => {
+      if (memory.has(name)) return memory.get(name)
+      let value = fallback
+      if (text) {
+        try {
+          value = JSON.parse(text) as T
+        } catch {
+          console.error(`[store] ${name}.json 格式无效`)
+        }
+      }
+      memory.set(name, value)
+      return value
+    }).finally(() => reads.delete(name))
+    reads.set(name, reading)
   }
+  const value = await reading
+  return (memory.has(name) ? memory.get(name) : value) as T
 }
 
 export function writeStore<T>(name: string, data: T): void {
   memory.set(name, data)
   dirty.add(name)
-  const old = timers.get(name)
-  if (old) clearTimeout(old)
-  timers.set(
-    name,
-    setTimeout(() => {
-      void flushStore(name)
-    }, DEBOUNCE_MS)
-  )
+  clearTimeout(timers.get(name))
+  timers.set(name, setTimeout(() => {
+    void flushStore(name).catch((err) => console.error(`[store] 写入 ${name}.json 失败`, err))
+  }, DEBOUNCE_MS))
+}
+
+export function updateStore<T>(name: string, fallback: T, update: (current: T) => T): Promise<T> {
+  const updating = readStore(name, fallback).then((value) => {
+    const current = memory.has(name) ? memory.get(name) as T : value
+    const next = update(current)
+    if (next !== current) writeStore(name, next)
+    return next
+  }).finally(() => updates.delete(updating))
+  updates.add(updating)
+  return updating
+}
+
+function flushFile(name: string): Promise<void> {
+  const writing = writes.get(name)
+  if (writing) return writing
+  if (!dirty.has(name)) return Promise.resolve()
+  const task = Promise.resolve().then(async () => {
+    while (dirty.delete(name)) {
+      clearTimeout(timers.get(name))
+      timers.delete(name)
+      try {
+        await nativeStoreWrite(name, JSON.stringify(memory.get(name), null, 2))
+      } catch (err) {
+        dirty.add(name)
+        throw err
+      }
+    }
+  }).finally(() => writes.delete(name))
+  writes.set(name, task)
+  return task
 }
 
 export async function flushStore(name?: string): Promise<void> {
-  const names = name ? [name] : [...new Set([...dirty, ...inFlight.keys()])]
-  await Promise.all(names.map(async (n) => {
-    const active = inFlight.get(n)
-    if (active) await active
-    // Another waiter may have claimed the write while this one was awaiting.
-    if (inFlight.has(n)) return flushStore(n)
-    if (!dirty.delete(n)) return
-    const t = timers.get(n)
-    if (t) {
-      clearTimeout(t)
-      timers.delete(n)
-    }
-    const write = Promise.resolve().then(async () => {
-      try {
-        await nativeStoreWrite(n, JSON.stringify(memory.get(n), null, 2))
-      } catch (err) {
-        // Retry at the next explicit flush or change, without spinning on a persistent error.
-        dirty.add(n)
-        console.error(`[store] 写入 ${n}.json 失败`, err)
-      } finally {
-        inFlight.delete(n)
-      }
-    })
-    inFlight.set(n, write)
-    await write
-  }))
+  if (name) return flushFile(name)
+  do {
+    await Promise.all([...updates])
+    await Promise.all([...new Set([...dirty, ...writes.keys()])].map(flushFile))
+  } while (updates.size || dirty.size || writes.size)
 }

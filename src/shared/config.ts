@@ -190,7 +190,7 @@ function normalizeParses(raw: unknown): ParseItem[] {
       if (!url) return null
       return {
         name: String(p.name ?? '未命名解析'),
-        type: Number(p.type ?? 1) || 1,
+        type: p.type === 0 || p.type === '0' ? 0 : Number(p.type ?? 1) || 1,
         url,
         ext: p.ext
       }
@@ -202,14 +202,10 @@ function normalizeLives(raw: unknown): LiveSource[] {
   if (!Array.isArray(raw)) return []
   const out: LiveSource[] = []
   for (const item of raw) {
-    if (typeof item === 'string') {
-      out.push({ name: '直播源', type: 0, url: item })
-      continue
-    }
-    if (!item || typeof item !== 'object') continue
-    const l = item as Record<string, any>
+    const l = typeof item === 'string' ? { url: item } : item
+    if (!l || typeof l !== 'object') continue
     const url = String(l.url ?? '').trim()
-    if (!url || /^(proxy|assets|clan|file|to):/i.test(url)) continue
+    if (!/^https?:\/\//i.test(url)) continue
     out.push({
       name: String(l.name ?? '直播源'),
       type: l.type ?? 0,

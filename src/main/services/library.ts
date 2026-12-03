@@ -1,5 +1,5 @@
 import type { FavoriteItem, HistoryGroup, HistoryItem, LibrarySnapshot } from '@shared/types'
-import { readStore, writeStore } from './store'
+import { readStore, updateStore, writeStore } from './store'
 
 /**
  * 收藏与观看历史。
@@ -79,23 +79,17 @@ export async function toggleFavorite(
   input: Omit<FavoriteItem, 'addedAt'>
 ): Promise<{ favorited: boolean }> {
   const key = itemKey(input.siteKey, input.vodId)
-  const list = await readFavorites()
-  const idx = list.findIndex((f) => itemKey(f.siteKey, f.vodId) === key)
-  if (idx >= 0) {
-    list.splice(idx, 1)
-    writeStore(FAVORITES, list)
-    return { favorited: false }
-  }
-  list.push({ ...input, addedAt: Date.now() })
-  writeStore(FAVORITES, list)
-  return { favorited: true }
+  const list = await updateStore<FavoriteItem[]>(FAVORITES, [], (stored) => {
+    const current = Array.isArray(stored) ? stored : []
+    const remaining = current.filter((f) => itemKey(f.siteKey, f.vodId) !== key)
+    return remaining.length === current.length ? [...current, { ...input, addedAt: Date.now() }] : remaining
+  })
+  return { favorited: list.some((f) => itemKey(f.siteKey, f.vodId) === key) }
 }
 
 export async function removeFavorite(key: string): Promise<void> {
-  const list = await readFavorites()
-  writeStore(
-    FAVORITES,
-    list.filter((f) => itemKey(f.siteKey, f.vodId) !== key)
+  await updateStore<FavoriteItem[]>(FAVORITES, [], (list) =>
+    Array.isArray(list) ? list.filter((f) => itemKey(f.siteKey, f.vodId) !== key) : []
   )
 }
 
@@ -115,40 +109,26 @@ export async function clearFavorites(): Promise<void> {
  */
 export async function recordHistory(input: Omit<HistoryItem, 'updatedAt'>): Promise<HistoryGroup[]> {
   const key = itemKey(input.siteKey, input.vodId)
-  const list = await readHistory()
-  const idx = list.findIndex((h) => itemKey(h.siteKey, h.vodId) === key)
-  const prev = idx >= 0 ? list[idx] : undefined
-
-  let next: HistoryItem = { ...input, updatedAt: Date.now() }
-
-  // 同一集时，只有这次真的拿到了时长才允许改写进度；否则沿用上一次记下的进度。
-  if (prev && prev.lineIndex === input.lineIndex && prev.epIndex === input.epIndex) {
-    const known = input.duration > 0
-    next = {
-      ...next,
-      position: known ? input.position : prev.position,
-      duration: known ? input.duration : prev.duration
+  await updateStore<HistoryItem[]>(HISTORY, [], (stored) => {
+    const list = Array.isArray(stored) ? stored : []
+    const idx = list.findIndex((h) => itemKey(h.siteKey, h.vodId) === key)
+    const prev = list[idx]
+    const next: HistoryItem = { ...input, updatedAt: Date.now() }
+    if (prev && prev.lineIndex === input.lineIndex && prev.epIndex === input.epIndex && input.duration <= 0) {
+      next.position = prev.position
+      next.duration = prev.duration
     }
-  }
-
-  if (idx >= 0) list.splice(idx, 1)
-  list.unshift(next)
-
-  // 超出上限时砍掉最旧的
-  const trimmed = list
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, MAX_HISTORY)
-  writeStore(HISTORY, trimmed)
+    const remaining = list.filter((_item, index) => index !== idx)
+    return [next, ...remaining].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_HISTORY)
+  })
   // 回传最新历史分组，渲染进程据此只更新 history，不必再全量拉回收藏+历史
   return listHistory()
 }
 
 /** 删掉一整组 —— 同一部剧在**所有**源上的记录一起去掉。key 是 normalizeName 的结果 */
 export async function removeHistoryGroup(key: string): Promise<void> {
-  const list = await readHistory()
-  writeStore(
-    HISTORY,
-    list.filter((h) => normalizeName(h.name) !== key)
+  await updateStore<HistoryItem[]>(HISTORY, [], (list) =>
+    Array.isArray(list) ? list.filter((h) => normalizeName(h.name) !== key) : []
   )
 }
 

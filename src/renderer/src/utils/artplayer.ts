@@ -99,7 +99,7 @@ export function createArt(el: HTMLDivElement, opts: ArtOptions & { streamUrl: st
     fullscreen: true,
     fullscreenWeb: true,
     setting: true,
-    hotkey: true,
+    hotkey: Boolean(opts.live),
     playbackRate: !opts.live,
     aspectRatio: true,
     miniProgressBar: true,

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PlayerInfo {
@@ -31,6 +32,7 @@ const DEFAULT_PREFER: &[&str] = &[
     "PotPlayer",
     "mpv",
     "VLC",
+    "IINA",
     "MPC-HC",
     "MPC-BE",
     "KMPlayer",
@@ -39,7 +41,12 @@ const DEFAULT_PREFER: &[&str] = &[
 
 fn program_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    for key in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "LOCALAPPDATA"] {
+    for key in [
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "LOCALAPPDATA",
+    ] {
         if let Ok(val) = std::env::var(key) {
             if !val.is_empty() {
                 roots.push(PathBuf::from(&val));
@@ -59,6 +66,7 @@ fn path_dirs() -> Vec<PathBuf> {
         .split(sep)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
         .collect()
 }
 
@@ -135,13 +143,31 @@ fn candidates() -> Vec<(&'static str, Vec<PathBuf>)> {
             ),
             (
                 "SMPlayer",
-                [under(&["SMPlayer", "smplayer.exe"]), on_path("smplayer.exe")].concat(),
+                [
+                    under(&["SMPlayer", "smplayer.exe"]),
+                    on_path("smplayer.exe"),
+                ]
+                .concat(),
             ),
         ]
     } else {
+        let mut app_roots = Vec::new();
+        if cfg!(target_os = "macos") {
+            app_roots.push(PathBuf::from("/Applications"));
+            if let Some(home) = std::env::var_os("HOME") {
+                app_roots.push(PathBuf::from(home).join("Applications"));
+            }
+        }
+        let app_bins = |bundle: &str, binary: &str| -> Vec<PathBuf> {
+            app_roots
+                .iter()
+                .map(|root| root.join(bundle).join("Contents/MacOS").join(binary))
+                .collect()
+        };
         vec![
-            ("mpv", on_path("mpv")),
-            ("VLC", on_path("vlc")),
+            ("mpv", [on_path("mpv"), app_bins("mpv.app", "mpv")].concat()),
+            ("VLC", [on_path("vlc"), app_bins("VLC.app", "VLC")].concat()),
+            ("IINA", app_bins("IINA.app", "iina-cli")),
             ("SMPlayer", on_path("smplayer")),
         ]
     }
@@ -168,16 +194,14 @@ fn detect_registry_players() -> Vec<PlayerInfo> {
             Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
             _ => continue,
         };
-        let prog_id = stdout
-            .lines()
-            .find_map(|line| {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 3 && parts[0].eq_ignore_ascii_case("ProgId") {
-                    Some(parts[2].to_string())
-                } else {
-                    None
-                }
-            });
+        let prog_id = stdout.lines().find_map(|line| {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 3 && parts[0].eq_ignore_ascii_case("ProgId") {
+                Some(parts[2].to_string())
+            } else {
+                None
+            }
+        });
         let Some(prog_id) = prog_id else { continue };
         let lower = prog_id.to_ascii_lowercase();
         if lower.starts_with("msedge")
@@ -198,14 +222,17 @@ fn detect_registry_players() -> Vec<PlayerInfo> {
             _ => continue,
         };
         if let Some(exe) = extract_exe_from_reg(&cmd_stdout) {
-            if Path::new(&exe).is_file() && seen_paths.insert(exe.to_ascii_lowercase()) {
-                let name = Path::new(&exe)
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("外部播放器")
-                    .to_string();
+            let path = Path::new(&exe);
+            let name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .map(str::to_ascii_lowercase);
+            let Some(name) = name.as_deref().and_then(known_windows_player) else {
+                continue;
+            };
+            if path.is_absolute() && path.is_file() && seen_paths.insert(exe.to_ascii_lowercase()) {
                 found.push(PlayerInfo {
-                    name,
+                    name: name.to_string(),
                     path: exe,
                     source: "registry".to_string(),
                 });
@@ -213,6 +240,20 @@ fn detect_registry_players() -> Vec<PlayerInfo> {
         }
     }
     found
+}
+
+#[cfg(target_os = "windows")]
+fn known_windows_player(binary: &str) -> Option<&'static str> {
+    match binary {
+        "potplayermini64.exe" | "potplayermini.exe" => Some("PotPlayer"),
+        "mpv.exe" | "mpvnet.exe" => Some("mpv"),
+        "vlc.exe" => Some("VLC"),
+        "mpc-hc64.exe" | "mpc-hc.exe" => Some("MPC-HC"),
+        "mpc-be64.exe" | "mpc-be.exe" => Some("MPC-BE"),
+        "kmplayer64.exe" | "kmplayer.exe" => Some("KMPlayer"),
+        "smplayer.exe" => Some("SMPlayer"),
+        _ => None,
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -245,7 +286,7 @@ pub fn detect_players() -> Vec<PlayerInfo> {
 
     for (name, paths) in candidates() {
         for p in paths {
-            if p.is_file() {
+            if p.is_absolute() && p.is_file() {
                 let s = p.to_string_lossy().to_string();
                 if seen.insert(s.to_ascii_lowercase()) {
                     found.push(PlayerInfo {
@@ -282,54 +323,120 @@ fn spawn_detached(exe: &str, args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("无法启动播放器「{}」：{}", exe, e))
 }
 
-pub fn open_in_player(req: OpenPlayerRequest) -> Result<OpenPlayerResult, String> {
-    let url = req.url.trim();
-    if url.is_empty() {
-        return Err("播放地址为空".to_string());
-    }
-    let title = req.title.unwrap_or_else(|| "TVBox".to_string());
-
-    let (exe_path, player_name) = if let Some(custom) = req.command.filter(|s| !s.trim().is_empty())
+fn playback_url(raw: &str) -> Result<Url, String> {
+    let raw = raw.trim();
+    let url = Url::parse(raw).map_err(|_| "无效的外部播放地址".to_string())?;
+    if raw.len() > 8192
+        || raw.chars().any(char::is_control)
+        || !matches!(url.scheme(), "http" | "https" | "rtsp" | "rtmp" | "rtmps")
+        || !url.has_host()
     {
-        let trimmed = custom.trim().to_string();
-        let label = Path::new(&trimmed)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&trimmed)
-            .to_string();
-        (trimmed, label)
-    } else {
-        let detected = detect_players();
-        if detected.is_empty() {
-            return Err("未检测到本机播放器（PotPlayer / mpv / VLC），请在「设置」里填写播放器路径".to_string());
-        }
-        let prefer: Vec<String> = req
-            .prefer
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| DEFAULT_PREFER.iter().map(|s| s.to_string()).collect());
-        let picked = prefer
+        return Err("仅支持有效的 HTTP、HTTPS、RTSP、RTMP 或 RTMPS 播放地址".to_string());
+    }
+    Ok(url)
+}
+
+fn player_args(player: &str, url: &Url, req: &OpenPlayerRequest) -> Result<Vec<String>, String> {
+    let Some(template) = req.args.as_ref().filter(|args| !args.is_empty()) else {
+        return Ok(vec![url.to_string()]);
+    };
+    if template.len() > 8
+        || template
             .iter()
-            .find_map(|want| {
-                detected
-                    .iter()
-                    .find(|d| d.name.eq_ignore_ascii_case(want))
+            .filter(|arg| arg.as_str() == "{url}")
+            .count()
+            != 1
+    {
+        return Err("播放器参数须包含一个独立的 {url}，并且最多 8 项".to_string());
+    }
+    template
+        .iter()
+        .map(|arg| match (player, arg.as_str()) {
+            (_, "{url}") => Ok(url.to_string()),
+            ("mpv", "--fullscreen" | "--no-fullscreen" | "--fs" | "--no-fs")
+            | ("VLC", "--fullscreen" | "--no-fullscreen")
+            | ("PotPlayer" | "MPC-HC" | "MPC-BE", "/fullscreen") => Ok(arg.clone()),
+            ("mpv", "--force-media-title={title}") => {
+                let title: String = req
+                    .title
+                    .as_deref()
+                    .unwrap_or("TVBox")
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(512)
+                    .collect();
+                Ok(format!("--force-media-title={title}"))
+            }
+            _ => Err(format!("{} 不支持该播放器参数，请在设置中调整", player)),
+        })
+        .collect()
+}
+
+pub fn open_in_player(req: OpenPlayerRequest) -> Result<OpenPlayerResult, String> {
+    let url = playback_url(&req.url)?;
+    let detected = detect_players();
+    let picked = if let Some(command) = req
+        .command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let command = Path::new(command);
+        if !command.is_absolute() {
+            return Err("请从设置中选择已检测到的本机播放器".to_string());
+        }
+        let selected = command
+            .canonicalize()
+            .map_err(|_| "原播放器路径不可用，请重新检测".to_string())?;
+        detected
+            .iter()
+            .find(|player| {
+                Path::new(&player.path)
+                    .canonicalize()
+                    .is_ok_and(|path| path == selected)
             })
-            .unwrap_or(&detected[0]);
-        (picked.path.clone(), picked.name.clone())
+            .ok_or_else(|| "请从设置中选择已检测到的本机播放器".to_string())?
+    } else {
+        let prefer = req.prefer.as_ref().filter(|v| !v.is_empty());
+        let names: Vec<&str> = prefer
+            .map(|names| names.iter().map(String::as_str).collect())
+            .unwrap_or_else(|| DEFAULT_PREFER.to_vec());
+        names
+            .iter()
+            .find_map(|want| detected.iter().find(|d| d.name.eq_ignore_ascii_case(want)))
+            .or_else(|| detected.first())
+            .ok_or_else(|| "未检测到受支持的本机播放器，请在设置中重新检测".to_string())?
     };
 
-    let template = req
-        .args
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| vec!["{url}".to_string()]);
-    let args: Vec<String> = template
-        .into_iter()
-        .map(|a| a.replace("{url}", url).replace("{title}", &title))
-        .collect();
-
-    spawn_detached(&exe_path, &args)?;
+    let args = player_args(&picked.name, &url, &req)?;
+    spawn_detached(&picked.path, &args)?;
     Ok(OpenPlayerResult {
-        player: player_name,
+        player: picked.name.clone(),
         args,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_media_protocol_and_fixed_arguments() {
+        assert!(playback_url("file:///movie.mp4").is_err());
+        assert!(playback_url("invalid-media-address").is_err());
+        let url = playback_url("https://media.example/video.mp4").unwrap();
+        let mut req = OpenPlayerRequest {
+            url: url.to_string(),
+            title: Some("电影 标题".into()),
+            command: None,
+            args: Some(vec!["--fullscreen".into(), "{url}".into()]),
+            prefer: None,
+        };
+        assert_eq!(
+            player_args("VLC", &url, &req).unwrap(),
+            ["--fullscreen", url.as_str()]
+        );
+        req.args = Some(vec!["--fullscreen".into()]);
+        assert!(player_args("VLC", &url, &req).is_err());
+    }
 }

@@ -1,3 +1,4 @@
+import { onDesktopClose } from '@desktop/native'
 import Artplayer from 'artplayer'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -129,16 +130,17 @@ export function Player({
     let alive = true
     let art: Artplayer | null = null
     let lastSaved = 0
+    let prefTimer: number | undefined
     const raw = episode.url
 
     // 观看记录：进播放页就先记一条（position 0），之后由 timeupdate 定时刷新进度。
     // 用 15 秒节流（暂停/换集/结束时仍强制立即落盘），避免频繁写盘与刷新 store。
-    const save = (force = false): void => {
+    const save = (force = false): Promise<void> | undefined => {
       if (!art) return
       const now = Date.now()
       if (!force && now - lastSaved < 15000) return
       lastSaved = now
-      void recordHistory({
+      return recordHistory({
         siteKey,
         siteName: site?.name ?? siteKey,
         vodId,
@@ -151,6 +153,21 @@ export function Player({
         duration: Number.isFinite(art.duration) ? Math.floor(art.duration) : 0
       })
     }
+
+    const savePrefs = (): Promise<void> | undefined => {
+      if (prefTimer === undefined) return
+      window.clearTimeout(prefTimer)
+      prefTimer = undefined
+      if (!art?.video) return
+      return updateSettings({
+        playerVolume: Number(art.video.volume.toFixed(2)),
+        playerRate: art.video.playbackRate
+      })
+    }
+    const persistPlayback = async (): Promise<void> => {
+      await Promise.all([save(true), savePrefs()])
+    }
+    const removeCloseTask = onDesktopClose(persistPlayback)
 
     const mount = async (url: string): Promise<void> => {
       const options = await prepareArtOptions({ url, referer, accent: settings?.accent })
@@ -197,16 +214,11 @@ export function Player({
         }
       })
 
-      let prefTimer: number | null = null
       const persistPrefs = (): void => {
-        if (!art?.video) return
-        if (prefTimer) window.clearTimeout(prefTimer)
+        if (!alive) return
+        window.clearTimeout(prefTimer)
         prefTimer = window.setTimeout(() => {
-          if (!art?.video) return
-          void updateSettings({
-            playerVolume: Number(art.video.volume.toFixed(2)),
-            playerRate: art.video.playbackRate
-          })
+          void savePrefs()?.catch(console.error)
         }, 600)
       }
       art.on('video:volumechange', persistPrefs)
@@ -217,9 +229,9 @@ export function Player({
         if (playCtxRef.current.tryAutoSwitch('加载失败')) return
         setError('视频加载失败，可能是地址已失效、需要 Referer，或者需要解析接口。')
       })
-      save(true)
+      void save(true)?.catch(console.error)
       art.on('video:timeupdate', () => {
-        save()
+        void save()?.catch(console.error)
         const skipOutro = playCtxRef.current.skipOutro
         if (!alive || !art?.video || outroTriggered || skipOutro <= 0) return
         const v = art.video
@@ -237,9 +249,9 @@ export function Player({
           )
         }
       })
-      art.on('video:pause', () => save(true))
+      art.on('video:pause', () => { if (alive) void save(true)?.catch(console.error) })
       art.on('video:ended', () => {
-        save(true)
+        void save(true)?.catch(console.error)
         const totalEps = detail?.lines[lineIndex]?.episodes.length ?? 0
         if (alive && epIndex + 1 < totalEps) {
           navigate(
@@ -283,6 +295,8 @@ export function Player({
 
     return () => {
       alive = false
+      removeCloseTask()
+      void persistPlayback().catch(console.error)
       artRef.current = null
       art?.destroy(false)
       if (subTrackUrlRef.current) {

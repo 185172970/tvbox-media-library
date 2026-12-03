@@ -52,11 +52,69 @@ test('临时写盘失败后下一次 flush 会保留并重试数据', async () =
   try {
     const { writeStore, flushStore } = await server.ssrLoadModule(fromRoot('src/main/services/store.ts'))
     writeStore('recovery-test', { value: 42 })
-    await flushStore()
+    await assert.rejects(flushStore(), /simulated temporary write failure/)
     await flushStore()
     assert.equal(writes, 2)
   } finally {
     globalThis.window = previous
+    await server.close()
+  }
+})
+
+test('并发设置更新保留嵌套字段，关闭时等待首次读取和写盘', async () => {
+  const server = await makeServer()
+  const previous = globalThis.window
+  const loaded = pending()
+  const writes = []
+  let reads = 0
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: async (command, args) => {
+    if (command === 'native_store_read') {
+      reads++
+      return loaded.promise
+    }
+    assert.equal(command, 'native_store_write')
+    writes.push(JSON.parse(args.content))
+  } } }
+  try {
+    const { saveSettings } = await server.ssrLoadModule(fromRoot('src/main/services/settings.ts'))
+    const { flushStore } = await server.ssrLoadModule(fromRoot('src/main/services/store.ts'))
+    const savingModel = saveSettings({ ai: { model: 'test-model' } })
+    const savingPlayer = saveSettings({ playerRate: 1.5, ai: { baseUrl: 'https://ai.example.com' } })
+    const closing = flushStore()
+    loaded.resolve(JSON.stringify({ ai: { apiKey: 'local-fixture' }, window: { width: 1200 } }))
+    await Promise.all([savingModel, savingPlayer, closing])
+    assert.equal(reads, 1)
+    assert.equal(writes.length, 1)
+    assert.deepEqual(writes[0].ai, { apiKey: 'local-fixture', model: 'test-model', baseUrl: 'https://ai.example.com' })
+    assert.deepEqual(writes[0].window, { width: 1200, height: 900 })
+    assert.equal(writes[0].playerRate, 1.5)
+  } finally {
+    globalThis.window = previous
+    await server.close()
+  }
+})
+
+test('直播地址格式统一过滤，嗅探解析保留类型 0，请求头只匹配主机通配符', async () => {
+  const server = await makeServer()
+  try {
+    const { parseConfig } = await server.ssrLoadModule(fromRoot('src/shared/config.ts'))
+    const { matchHeaderRules } = await server.ssrLoadModule(fromRoot('src/shared/headerRules.ts'))
+    const config = parseConfig({
+      lives: [' file:///config.json', { url: 'file:///playlist.m3u' }, '   https://media.example.com/a.m3u   '],
+      parses: [{ url: 'https://parse.example.com', type: 0 }, { url: 'https://parse.example.com/alt', type: '0' }]
+    }, { sourceId: 'fixture', sourceName: 'Fixture' })
+    assert.deepEqual(config.lives.map((source) => source.url), ['https://media.example.com/a.m3u'])
+    assert.deepEqual(config.parses.map((entry) => entry.type), [0, 0])
+    const rules = [
+      { host: '*.EXAMPLE.com', header: { Referer: 'https://origin.example.com' } },
+      { host: 'media.example.com:8080', header: { 'X-Test': 'fixed port' } },
+      { host: '(media|cdn).example.com', header: { 'X-Test': 'literal' } }
+    ]
+    assert.deepEqual(matchHeaderRules('https://media.example.com:8080/a.m3u', rules), {
+      Referer: 'https://origin.example.com', 'X-Test': 'fixed port'
+    })
+    assert.deepEqual(matchHeaderRules('https://media.example.org/a.m3u', rules), {})
+  } finally {
     await server.close()
   }
 })

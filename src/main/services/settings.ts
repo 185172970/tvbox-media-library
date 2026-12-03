@@ -1,8 +1,14 @@
 import type { AppSettings } from '@shared/types'
 import { DEFAULT_UA } from './http'
-import { readStore, writeStore } from './store'
+import { readStore, updateStore } from './store'
 
 const NAME = 'settings'
+
+export type SettingsPatch = Omit<Partial<AppSettings>, 'externalPlayer' | 'window' | 'ai'> & {
+  externalPlayer?: Partial<AppSettings['externalPlayer']>
+  window?: Partial<AppSettings['window']>
+  ai?: Partial<AppSettings['ai']>
+}
 
 export const DEFAULT_SETTINGS: AppSettings = {
   concurrency: 12,
@@ -13,7 +19,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sidebarCollapsed: false,
   // 采集站里「XX解说 / 一口气看完」这类二创短片和正片同名同封面，默认挡掉
   filterCommentary: true,
-  externalPlayer: { command: '', args: ['{url}'], prefer: ['PotPlayer', 'mpv', 'VLC'] },
+  externalPlayer: { command: '', args: ['{url}'], prefer: ['PotPlayer', 'mpv', 'VLC', 'IINA'] },
   window: { width: 1440, height: 900 },
   // API Key 默认留空：没填之前「AI 总结本集」按钮会提示去设置页填
   ai: { apiKey: '', model: 'deepseek-flash', baseUrl: '' },
@@ -26,19 +32,22 @@ export const DEFAULT_SETTINGS: AppSettings = {
   searchHistory: []
 }
 
-export async function getSettings(): Promise<AppSettings> {
-  const stored = await readStore<Partial<AppSettings>>(NAME, {})
+function mergeSettings(current: AppSettings, patch: SettingsPatch): AppSettings {
   return {
-    ...DEFAULT_SETTINGS,
-    ...stored,
-    externalPlayer: { ...DEFAULT_SETTINGS.externalPlayer, ...(stored.externalPlayer ?? {}) },
-    window: { ...DEFAULT_SETTINGS.window, ...(stored.window ?? {}) },
-    ai: { ...DEFAULT_SETTINGS.ai, ...(stored.ai ?? {}) }
+    ...current,
+    ...patch,
+    externalPlayer: { ...current.externalPlayer, ...patch.externalPlayer },
+    window: { ...current.window, ...patch.window },
+    ai: { ...current.ai, ...patch.ai }
   }
 }
 
-export async function saveSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
-  const next = { ...(await getSettings()), ...patch }
-  writeStore(NAME, next)
-  return next
+export async function getSettings(): Promise<AppSettings> {
+  return mergeSettings(DEFAULT_SETTINGS, await readStore<SettingsPatch>(NAME, {}))
+}
+
+export async function saveSettings(patch: SettingsPatch): Promise<AppSettings> {
+  return updateStore<AppSettings>(NAME, DEFAULT_SETTINGS, (stored) =>
+    mergeSettings(mergeSettings(DEFAULT_SETTINGS, stored), patch)
+  )
 }

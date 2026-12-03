@@ -41,6 +41,7 @@ export function Player({
   const [index, setIndex] = useState(() => Math.max(0, Math.min(list.length - 1, initialIndex)))
   const [lineIndex, setLineIndex] = useState(0)
   const [speed, setSpeed] = useState(1)
+  const speedRef = useRef(1)
   const [error, setError] = useState('')
   const [paused, setPaused] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -218,7 +219,7 @@ export function Player({
       if (video && saved && Number.isFinite(video.duration) && saved < video.duration - 5) {
         video.currentTime = saved
       }
-      if (video && !current.live) video.playbackRate = speed
+      if (video) video.playbackRate = current.live ? 1 : speedRef.current
       onRecord?.(current)
     }
 
@@ -267,7 +268,7 @@ export function Player({
       video.removeAttribute('src')
       video.load()
     }
-  }, [activeUrl, current, index, lineIndex, allUrls.length, list.length, speed, onRecord, switchTo])
+  }, [activeUrl, current, index, lineIndex, allUrls.length, list.length, onRecord, switchTo])
 
   useEffect(() => {
     flashOsd()
@@ -403,6 +404,7 @@ export function Player({
                   onClick={(e) => {
                     e.stopPropagation()
                     const next = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]
+                    speedRef.current = next
                     setSpeed(next)
                     if (videoRef.current) videoRef.current.playbackRate = next
                   }}

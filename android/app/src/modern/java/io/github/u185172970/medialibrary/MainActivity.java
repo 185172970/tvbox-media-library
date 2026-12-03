@@ -83,9 +83,6 @@ public class MainActivity extends Activity {
                 || (mode != null && mode.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION);
         positions = getSharedPreferences("playback", MODE_PRIVATE);
         lanPushServer = new LanPushServer(this::dispatchLanPush);
-        if (television) {
-            lanPushServer.ensureStarted();
-        }
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.rgb(17, 25, 35));
         if (Build.VERSION.SDK_INT >= 30 && !television) {

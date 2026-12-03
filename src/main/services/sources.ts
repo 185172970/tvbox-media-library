@@ -3,7 +3,7 @@ import { TEST_SOURCE_ID, TEST_SOURCE_NAME } from '@shared/testSource'
 import { nativeSetHeaderRules } from '@desktop/native'
 import { parseConfig, loadConfigSource } from './config'
 import { getSettings } from './settings'
-import { readStore, writeStore } from './store'
+import { readStore, updateStore, writeStore } from './store'
 
 const NAME = 'sources'
 
@@ -28,8 +28,8 @@ export async function listSources(): Promise<ConfigSource[]> {
   return Array.isArray(list) ? list : []
 }
 
-async function saveSources(list: ConfigSource[]): Promise<void> {
-  writeStore(NAME, list)
+function updateSources(update: (sources: ConfigSource[]) => ConfigSource[]): Promise<ConfigSource[]> {
+  return updateStore<ConfigSource[]>(NAME, [], (sources) => update(Array.isArray(sources) ? sources : []))
 }
 
 /** 启动时用上次成功的原始配置回填缓存，做到「首屏不等网络」 */
@@ -44,7 +44,7 @@ export async function hydrate(): Promise<void> {
       source.name === '公开可用源（苹果CMS 采集站）'
     )
   })
-  if (userSources.length !== list.length) await saveSources(userSources)
+  if (userSources.length !== list.length) writeStore(NAME, userSources)
   for (const source of userSources) {
     if (!source.enabled || !source.raw) continue
     try {
@@ -80,9 +80,6 @@ export async function addSource(input: {
   const url = input.url.trim()
   if (!url) throw new Error('地址不能为空')
   const kind = input.kind ?? (/^https?:\/\//i.test(url) ? 'url' : 'file')
-  const list = await listSources()
-  if (list.some((s) => s.url === url)) throw new Error('该配置源已存在')
-
   const source: ConfigSource = {
     id: makeId(),
     name: (input.name || '').trim() || guessName(url, kind),
@@ -94,8 +91,10 @@ export async function addSource(input: {
     liveCount: 0,
     parseCount: 0
   }
-  list.push(source)
-  await saveSources(list)
+  await updateSources((list) => {
+    if (list.some((s) => s.url === url)) throw new Error('该配置源已存在')
+    return [...list, source]
+  })
   return source
 }
 
@@ -112,8 +111,6 @@ export async function enableTestSource(): Promise<void> {
     parseCount: 0
   }
   const parsed = await loadConfigSource(source)
-  const list = await listSources()
-  const idx = list.findIndex((entry) => entry.id === source.id)
   const ready: ConfigSource = {
     ...source,
     lastSync: Date.now(),
@@ -123,10 +120,12 @@ export async function enableTestSource(): Promise<void> {
     notice: parsed.notice,
     raw: parsed.raw
   }
-  if (idx >= 0) list[idx] = ready
-  else list.push(ready)
-  parsedCache.set(source.id, parsed)
-  await saveSources([...list])
+  await updateSources((list) => {
+    parsedCache.set(source.id, parsed)
+    return list.some((entry) => entry.id === source.id)
+      ? list.map((entry) => entry.id === source.id ? ready : entry)
+      : [...list, ready]
+  })
   syncProxyRules()
 }
 
@@ -146,35 +145,37 @@ export async function updateSource(
   id: string,
   patch: Partial<Pick<ConfigSource, 'name' | 'url' | 'enabled'>>
 ): Promise<ConfigSource> {
-  const list = await listSources()
-  const idx = list.findIndex((s) => s.id === id)
-  if (idx < 0) throw new Error('配置源不存在')
-  const next: ConfigSource = { ...list[idx], ...patch }
-  if (patch.url) next.kind = /^https?:\/\//i.test(patch.url) ? 'url' : 'file'
-  const locationChanged = next.url !== list[idx].url || next.kind !== list[idx].kind
-  if (locationChanged) {
-    syncing.delete(id)
-    Object.assign(next, { raw: undefined, error: undefined, notice: undefined, lastSync: 0, siteCount: 0, liveCount: 0, parseCount: 0 })
-  }
-  list[idx] = next
-  await saveSources(list)
-  if (locationChanged || patch.enabled === false) {
-    parsedCache.delete(id)
-  } else if (patch.enabled === true && next.raw) {
-    try {
-      parsedCache.set(id, parseConfig(next.raw, { sourceId: next.id, sourceName: next.name }))
-    } catch {
-      /* 忽略回填失败，等用户手动同步 */
+  const list = await updateSources((sources) => {
+    const current = sources.find((s) => s.id === id)
+    if (!current) throw new Error('配置源不存在')
+    const next = { ...current, ...patch }
+    if (patch.url) next.kind = /^https?:\/\//i.test(patch.url) ? 'url' : 'file'
+    const locationChanged = next.url !== current.url || next.kind !== current.kind
+    if (locationChanged) {
+      syncing.delete(id)
+      Object.assign(next, { raw: undefined, error: undefined, notice: undefined, lastSync: 0, siteCount: 0, liveCount: 0, parseCount: 0 })
     }
-  }
+    if (locationChanged || patch.enabled === false) {
+      parsedCache.delete(id)
+    } else if (patch.enabled === true && next.raw) {
+      try {
+        parsedCache.set(id, parseConfig(next.raw, { sourceId: next.id, sourceName: next.name }))
+      } catch {
+        /* 忽略回填失败，等用户手动同步 */
+      }
+    }
+    return sources.map((source) => source.id === id ? next : source)
+  })
   syncProxyRules()
-  return next
+  return list.find((source) => source.id === id)!
 }
 
 export async function removeSource(id: string): Promise<void> {
-  const list = await listSources()
-  await saveSources(list.filter((s) => s.id !== id))
-  parsedCache.delete(id)
+  await updateSources((sources) => {
+    parsedCache.delete(id)
+    syncing.delete(id)
+    return sources.filter((source) => source.id !== id)
+  })
   syncProxyRules()
 }
 
@@ -183,11 +184,10 @@ export async function syncSource(id: string): Promise<ConfigSource> {
   const idx = list.findIndex((s) => s.id === id)
   if (idx < 0) throw new Error('配置源不存在')
   const source = list[idx]
-  const settings = await getSettings()
-
   const token = Symbol(id)
   syncing.set(id, token)
   try {
+    const settings = await getSettings()
     let parsed: ParsedConfig | undefined
     let error: string | undefined
     try {
@@ -195,28 +195,29 @@ export async function syncSource(id: string): Promise<ConfigSource> {
     } catch (err) {
       error = (err as Error).message
     }
-    const latest = await listSources()
-    const current = latest.find((item) => item.id === id)
-    if (!current) throw new Error('配置源已删除')
-    if (syncing.get(id) !== token || current.url !== source.url || current.kind !== source.kind) return current
+    const latest = await updateSources((sources) => {
+      const current = sources.find((item) => item.id === id)
+      if (!current) throw new Error('配置源已删除')
+      if (syncing.get(id) !== token || current.url !== source.url || current.kind !== source.kind) return sources
 
-    const next: ConfigSource = parsed
-      ? {
-          ...current,
-          raw: parsed.raw,
-          lastSync: Date.now(),
-          error: undefined,
-          name: current.name || parsed.name,
-          notice: parsed.notice,
-          siteCount: parsed.sites.length,
-          liveCount: parsed.lives.length,
-          parseCount: parsed.parses.length
-        }
-      : { ...current, error }
-    if (parsed && next.enabled) parsedCache.set(id, parsed)
-    await saveSources(latest.map((entry) => (entry.id === id ? next : entry)))
+      const next: ConfigSource = parsed
+        ? {
+            ...current,
+            raw: parsed.raw,
+            lastSync: Date.now(),
+            error: undefined,
+            name: current.name || parsed.name,
+            notice: parsed.notice,
+            siteCount: parsed.sites.length,
+            liveCount: parsed.lives.length,
+            parseCount: parsed.parses.length
+          }
+        : { ...current, error }
+      if (parsed && next.enabled) parsedCache.set(id, parsed)
+      return sources.map((entry) => entry.id === id ? next : entry)
+    })
     syncProxyRules()
-    return next
+    return latest.find((source) => source.id === id)!
   } finally {
     if (syncing.get(id) === token) syncing.delete(id)
   }

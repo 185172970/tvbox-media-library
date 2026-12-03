@@ -1,27 +1,37 @@
 mod players;
 mod proxy;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use futures_util::StreamExt;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::players::{detect_players, open_in_player, OpenPlayerRequest, OpenPlayerResult, PlayerInfo};
-use crate::proxy::{new_signing_key, sign_media_link, start_proxy_server, HeaderRule, SigningKey, DEFAULT_UA};
+use crate::players::{
+    detect_players, open_in_player, OpenPlayerRequest, OpenPlayerResult, PlayerInfo,
+};
+use crate::proxy::{
+    new_signing_key, read_limited, sign_media_link, start_proxy_server, HeaderRule, SigningKey,
+    DEFAULT_UA,
+};
+
+const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
+const AUTHORIZED_CONFIGS: &str = ".authorized-config-files.json";
 
 struct AppState {
     data_dir: PathBuf,
     http_client: reqwest::Client,
+    http_slots: tokio::sync::Semaphore,
+    allowed_configs: Arc<Mutex<HashSet<PathBuf>>>,
     proxy_port: u16,
     proxy_key: SigningKey,
     header_rules: Arc<RwLock<Vec<HeaderRule>>>,
@@ -121,7 +131,15 @@ async fn native_http_request(
     state: State<'_, AppState>,
     req: NativeHttpRequest,
 ) -> Result<NativeHttpResponse, String> {
-    let method_str = req.method.unwrap_or_else(|| "GET".to_string()).to_uppercase();
+    let _permit = state
+        .http_slots
+        .acquire()
+        .await
+        .map_err(|e| e.to_string())?;
+    let method_str = req
+        .method
+        .unwrap_or_else(|| "GET".to_string())
+        .to_uppercase();
     let method = reqwest::Method::from_bytes(method_str.as_bytes())
         .map_err(|e| format!("无效的 HTTP 方法：{}", e))?;
 
@@ -146,7 +164,7 @@ async fn native_http_request(
         }
     }
 
-    let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(12_000).max(500));
+    let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(12_000).clamp(500, 120_000));
     let mut builder = state
         .http_client
         .request(method, &req.url)
@@ -174,31 +192,8 @@ async fn native_http_request(
         }
     }
 
-    let body_bytes = match req.max_bytes {
-        Some(0) => Vec::new(),
-        Some(limit) => {
-            let mut buf = Vec::with_capacity(limit.min(65_536));
-            let mut stream = resp.bytes_stream();
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk.map_err(|e| e.to_string())?;
-                let remain = limit.saturating_sub(buf.len());
-                if remain == 0 {
-                    break;
-                }
-                if chunk.len() >= remain {
-                    buf.extend_from_slice(&chunk[..remain]);
-                    break;
-                }
-                buf.extend_from_slice(&chunk);
-            }
-            buf
-        }
-        None => resp
-            .bytes()
-            .await
-            .map_err(|e| e.to_string())?
-            .to_vec(),
-    };
+    let limit = req.max_bytes.unwrap_or(MAX_TEXT_BYTES).min(MAX_TEXT_BYTES);
+    let body_bytes = read_limited(resp, limit, req.max_bytes.is_some()).await?;
 
     Ok(NativeHttpResponse {
         ok: status.is_success(),
@@ -224,6 +219,18 @@ async fn native_store_read(
     }
 }
 
+fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("缺少数据目录"))?;
+    fs::create_dir_all(directory)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(content)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
+}
+
 #[tauri::command]
 async fn native_store_write(
     state: State<'_, AppState>,
@@ -231,25 +238,62 @@ async fn native_store_write(
     content: String,
 ) -> Result<(), String> {
     let safe = sanitize_store_name(&name)?;
-    tokio::fs::create_dir_all(&state.data_dir)
-        .await
-        .map_err(|e| format!("创建数据目录失败：{}", e))?;
     let path = state.data_dir.join(format!("{}.json", safe));
-    let tmp = state.data_dir.join(format!("{}.json.tmp", safe));
-    tokio::fs::write(&tmp, content.as_bytes())
+    tokio::task::spawn_blocking(move || write_atomic(&path, content.as_bytes()))
         .await
-        .map_err(|e| format!("写入 {}.json.tmp 失败：{}", safe, e))?;
-    tokio::fs::rename(&tmp, &path)
-        .await
-        .map_err(|e| format!("落盘 {}.json 失败：{}", safe, e))?;
-    Ok(())
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("落盘 {}.json 失败：{}", safe, e))
+}
+
+fn canonical_config(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err("请使用文件选择器授权本地 JSON 配置".to_string());
+    }
+    let path = path
+        .canonicalize()
+        .map_err(|err| format!("无法访问配置文件：{err}"))?;
+    if !path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+    {
+        return Err("仅支持本地 JSON 配置文件".to_string());
+    }
+    let metadata = fs::metadata(&path).map_err(|err| err.to_string())?;
+    if !metadata.is_file() || metadata.len() > MAX_TEXT_BYTES as u64 {
+        return Err("请选择 16 MB 以内的 JSON 配置文件".to_string());
+    }
+    Ok(path)
+}
+
+fn read_authorized_config(
+    path: PathBuf,
+    allowed: &Mutex<HashSet<PathBuf>>,
+) -> Result<String, String> {
+    let path = canonical_config(&path)?;
+    if !allowed.lock().map_err(|e| e.to_string())?.contains(&path) {
+        return Err("请使用文件选择器重新授权此本地配置，然后重试同步".to_string());
+    }
+    let file = fs::File::open(&path).map_err(|e| format!("读取本地配置失败：{e}"))?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("本地配置必须是普通文件".to_string());
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_TEXT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_TEXT_BYTES {
+        return Err("配置文件超过 16 MB".to_string());
+    }
+    String::from_utf8(bytes).map_err(|e| format!("配置文件必须以 UTF-8 编码：{e}"))
 }
 
 #[tauri::command]
-async fn native_read_text_file(path: String) -> Result<String, String> {
-    tokio::fs::read_to_string(&path)
+async fn native_read_text_file(state: State<'_, AppState>, path: String) -> Result<String, String> {
+    let allowed = Arc::clone(&state.allowed_configs);
+    tokio::task::spawn_blocking(move || read_authorized_config(PathBuf::from(path), &allowed))
         .await
-        .map_err(|e| format!("读取本地文件失败（{}）：{}", path, e))
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -261,7 +305,11 @@ fn native_proxy_info(state: State<'_, AppState>) -> ProxyInfo {
 }
 
 #[tauri::command]
-fn native_proxy_link(state: State<'_, AppState>, url: String, referer: Option<String>) -> Option<String> {
+fn native_proxy_link(
+    state: State<'_, AppState>,
+    url: String,
+    referer: Option<String>,
+) -> Option<String> {
     sign_media_link(state.proxy_port, &state.proxy_key, &url, referer.as_deref())
 }
 
@@ -308,17 +356,36 @@ fn native_window_set_top(window: WebviewWindow, on_top: bool) -> Result<bool, St
 }
 
 #[tauri::command]
-async fn native_pick_file(app: AppHandle) -> Result<Option<String>, String> {
+async fn native_pick_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
         .set_title("选择配置文件")
         .add_filter("JSON 配置", &["json"])
         .pick_file(move |picked| {
-            let result = picked.and_then(|fp| fp.into_path().ok().map(|p| p.to_string_lossy().to_string()));
-            let _ = tx.send(result);
+            let _ = tx.send(picked.and_then(|file| file.into_path().ok()));
         });
-    rx.await.map_err(|_| "文件选择已取消".to_string())
+    let picked = rx.await.map_err(|_| "文件选择已取消".to_string())?;
+    let Some(path) = picked else { return Ok(None) };
+    let allowed = Arc::clone(&state.allowed_configs);
+    let manifest = state.data_dir.join(AUTHORIZED_CONFIGS);
+    tokio::task::spawn_blocking(move || {
+        let canonical = canonical_config(&path)?;
+        let mut allowed = allowed.lock().map_err(|e| e.to_string())?;
+        if !allowed.contains(&canonical) {
+            let mut updated = allowed.clone();
+            updated.insert(canonical);
+            let json = serde_json::to_vec(&updated).map_err(|e| e.to_string())?;
+            write_atomic(&manifest, &json).map_err(|e| format!("无法保存配置文件授权：{e}"))?;
+            *allowed = updated;
+        }
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -338,6 +405,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let data_dir = resolve_data_dir(app.handle())?;
+            let allowed_configs = fs::read(data_dir.join(AUTHORIZED_CONFIGS))
+                .ok()
+                .and_then(|data| serde_json::from_slice(&data).ok())
+                .unwrap_or_default();
             let http_client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::limited(10))
                 .build()
@@ -354,6 +425,8 @@ pub fn run() {
             app.manage(AppState {
                 data_dir,
                 http_client,
+                http_slots: tokio::sync::Semaphore::new(8),
+                allowed_configs: Arc::new(Mutex::new(allowed_configs)),
                 proxy_port,
                 proxy_key,
                 header_rules,
@@ -376,6 +449,46 @@ pub fn run() {
             native_detect_players,
             native_open_player,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building Tauri application")
+        .run(|app, event| {
+            if let RunEvent::ExitRequested {
+                code: None, api, ..
+            } = event
+            {
+                if let Some(window) = app.get_webview_window("main") {
+                    api.prevent_exit();
+                    let _ = window.close();
+                }
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_only_authorized_bounded_json_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        fs::write(&config, b"{}").unwrap();
+        let allowlist = Mutex::new(HashSet::new());
+        assert!(read_authorized_config(config.clone(), &allowlist).is_err());
+        allowlist
+            .lock()
+            .unwrap()
+            .insert(config.canonicalize().unwrap());
+        assert_eq!(
+            read_authorized_config(config.clone(), &allowlist).unwrap(),
+            "{}"
+        );
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&config)
+            .unwrap()
+            .set_len(MAX_TEXT_BYTES as u64 + 1)
+            .unwrap();
+        assert!(read_authorized_config(config, &allowlist).is_err());
+    }
 }

@@ -10,6 +10,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -40,8 +42,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Android 4.4 (API 19+) compatible TVBox playback session using native SurfaceView + MediaPlayer,
@@ -81,7 +85,10 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
     private final SharedPreferences positions;
     private final Runnable close;
     private final EpgRepository epgRepository;
-    private final ExecutorService resolver = Executors.newSingleThreadExecutor();
+    private final ThreadPoolExecutor resolver = new ThreadPoolExecutor(1, 1,
+            0, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>());
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private Future<?> preparing;
 
     private final FrameLayout stage;
     private final SurfaceView surfaceView;
@@ -132,6 +139,7 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
     private int lineIndex;
     private int lastPosition;
     private int playSeq;
+    private boolean released;
     private AlertDialog choiceDialog;
     private float touchStartX;
     private float touchStartY;
@@ -390,6 +398,7 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
+        if (released) return;
         surfaceReady = true;
         start(entryIndex, lineIndex, -1);
     }
@@ -399,6 +408,8 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         surfaceReady = false;
+        playSeq++;
+        cancelPreparation();
         releasePlayer();
     }
 
@@ -436,6 +447,8 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
     }
 
     private void start(int index, int line, int resume) {
+        if (released) return;
+        cancelPreparation();
         removeCallbacks(hidePanel);
         remember();
         releasePlayer();
@@ -471,32 +484,48 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
 
         spinner.setVisibility(VISIBLE);
         final String rawUrl = entry.urls.get(lineIndex);
-        resolver.execute(new Runnable() {
-            @Override public void run() {
-                final Map<String, String> headers = new HashMap<>(entry.headers);
-                String cleanUrl = parsePipeHeaders(rawUrl, headers);
-                if (!headers.containsKey("User-Agent") && !headers.containsKey("user-agent")) {
-                    headers.put("User-Agent", SourceReader.DEFAULT_USER_AGENT);
-                }
-                final String finalUrl = resolveRedirect(cleanUrl, headers);
-                post(new Runnable() {
-                    @Override public void run() {
-                        if (playSeq != mySeq || !surfaceReady) return;
-                        prepareMediaPlayer(entry, finalUrl, headers, mySeq);
-                    }
-                });
+        preparing = resolver.submit(() -> {
+            Map<String, String> headers = new HashMap<>(entry.headers);
+            String cleanUrl = parsePipeHeaders(rawUrl, headers);
+            if (!headers.containsKey("User-Agent") && !headers.containsKey("user-agent")) {
+                headers.put("User-Agent", SourceReader.DEFAULT_USER_AGENT);
             }
+            MediaPlayer candidate = null;
+            try {
+                String finalUrl = resolveRedirect(cleanUrl, headers);
+                if (Thread.currentThread().isInterrupted()) return;
+                candidate = new MediaPlayer();
+                candidate.setAudioStreamType(AudioManager.STREAM_MUSIC);
+                candidate.setDataSource(getContext(), Uri.parse(finalUrl), headers);
+            } catch (Exception err) {
+                if (candidate != null) candidate.release();
+                candidate = null;
+            }
+            final MediaPlayer configured = candidate;
+            ui.post(() -> {
+                if (playSeq != mySeq || !surfaceReady || released) {
+                    if (configured != null) configured.release();
+                } else if (configured != null) {
+                    prepareMediaPlayer(entry, configured, mySeq);
+                } else {
+                    handlePlaybackFailure(entry);
+                }
+            });
         });
     }
 
-    private void prepareMediaPlayer(final Entry entry, String url, Map<String, String> headers, final int mySeq) {
+    private void cancelPreparation() {
+        if (preparing == null) return;
+        preparing.cancel(true);
+        preparing = null;
+        resolver.purge();
+    }
+
+    private void prepareMediaPlayer(final Entry entry, final MediaPlayer mp, final int mySeq) {
+        mediaPlayer = mp;
         try {
-            final MediaPlayer mp = new MediaPlayer();
-            mediaPlayer = mp;
-            mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
             mp.setDisplay(surfaceHolder);
             mp.setScreenOnWhilePlaying(true);
-            mp.setDataSource(getContext(), Uri.parse(url), headers);
             mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
                 @Override public void onPrepared(MediaPlayer player) {
                     if (playSeq != mySeq || mediaPlayer != mp) return;
@@ -522,27 +551,25 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
             mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                 @Override public boolean onError(MediaPlayer player, int what, int extra) {
                     if (playSeq != mySeq || mediaPlayer != mp) return true;
-                    spinner.setVisibility(GONE);
-                    if (lineIndex + 1 < entry.urls.size()) {
-                        start(entryIndex, lineIndex + 1, lastPosition);
-                        return true;
-                    }
-                    showSoftNotice(entry.live
-                            ? "当前频道暂时无法播放，请按上下键切换频道或按确定键选台"
-                            : "当前线路暂时无法播放，请切换其他线路或片源");
+                    handlePlaybackFailure(entry);
                     return true;
                 }
             });
             mp.prepareAsync();
         } catch (Exception err) {
-            spinner.setVisibility(GONE);
-            if (lineIndex + 1 < entry.urls.size()) {
-                start(entryIndex, lineIndex + 1, lastPosition);
-            } else {
-                showSoftNotice(entry.live
-                        ? "当前频道暂时无法播放，请按上下键切换频道"
-                        : "当前线路暂时无法播放，请切换其他线路");
-            }
+            handlePlaybackFailure(entry);
+        }
+    }
+
+    private void handlePlaybackFailure(Entry entry) {
+        releasePlayer();
+        spinner.setVisibility(GONE);
+        if (lineIndex + 1 < entry.urls.size()) {
+            start(entryIndex, lineIndex + 1, lastPosition);
+        } else {
+            showSoftNotice(entry.live
+                    ? "当前频道暂时无法播放，请按上下键切换频道或按确定键选台"
+                    : "当前线路暂时无法播放，请切换其他线路");
         }
     }
 
@@ -579,13 +606,15 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
     }
 
     /** 预跟踪 301/302/307 跨协议跳转，提升 Android 4.4 原生 MediaPlayer 播放成功率 */
-    private static String resolveRedirect(String url, Map<String, String> headers) {
+    private static String resolveRedirect(String url, Map<String, String> headers) throws java.io.IOException {
         if (url == null || (!url.startsWith("http://") && !url.startsWith("https://"))) return url;
         String current = url;
         for (int i = 0; i < 4; i++) {
+            if (Thread.currentThread().isInterrupted()) break;
             HttpURLConnection conn = null;
             try {
-                conn = (HttpURLConnection) new URL(current).openConnection();
+                URL from = new URL(current);
+                conn = SourceReader.openHttp(from);
                 conn.setRequestMethod("HEAD");
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(4000);
@@ -597,10 +626,21 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String loc = conn.getHeaderField("Location");
                     if (loc == null || loc.trim().isEmpty()) break;
-                    current = new URL(new URL(current), loc.trim()).toExternalForm();
+                    URL next = new URL(from, loc.trim());
+                    if (!SourceReader.isHttpProtocol(next.getProtocol())
+                            || ("https".equalsIgnoreCase(from.getProtocol()) && !"https".equalsIgnoreCase(next.getProtocol()))) {
+                        throw new SourceReader.InvalidResponse("无效或不安全的播放重定向");
+                    }
+                    if (!SourceReader.sameOrigin(from, next)) {
+                        headers.clear();
+                        headers.put("User-Agent", SourceReader.DEFAULT_USER_AGENT);
+                    }
+                    current = next.toExternalForm();
                     continue;
                 }
                 break;
+            } catch (SourceReader.InvalidResponse rejected) {
+                throw rejected;
             } catch (Exception ignored) {
                 break;
             } finally {
@@ -968,6 +1008,8 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
     }
 
     void release() {
+        released = true;
+        cancelPreparation();
         remember();
         removeCallbacks(tick);
         removeCallbacks(hidePanel);

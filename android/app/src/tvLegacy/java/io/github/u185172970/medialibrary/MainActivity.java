@@ -12,6 +12,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.Base64;
+import android.util.JsonReader;
+import android.util.JsonToken;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -33,6 +35,7 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.StringReader;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -47,8 +50,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -104,11 +110,28 @@ public class MainActivity extends Activity {
         }
     }
 
-    private final ExecutorService io = Executors.newFixedThreadPool(4);
-    private final List<SiteDef> sites = new ArrayList<>();
-    private final List<LiveDef> lives = new ArrayList<>();
-    private final List<String> epgUrls = new ArrayList<>();
-    private final Map<String, Map<String, String>> headerRules = new LinkedHashMap<>();
+    private static final int SEARCH_WORKERS = 4;
+    private final ThreadPoolExecutor io = new ThreadPoolExecutor(SEARCH_WORKERS, SEARCH_WORKERS,
+            0, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>());
+    private final ThreadPoolExecutor configIo = new ThreadPoolExecutor(1, 1,
+            0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(1), new ThreadPoolExecutor.DiscardOldestPolicy());
+    private final List<Future<?>> searchTasks = new ArrayList<>();
+    private volatile int searchGeneration;
+
+    private static final class ParsedSources {
+        final List<SiteDef> sites = new ArrayList<>();
+        final List<LiveDef> lives = new ArrayList<>();
+        final List<String> epgUrls = new ArrayList<>();
+        final Map<String, Map<String, String>> headerRules = new LinkedHashMap<>();
+        List<LegacyPlaybackSession.Entry> channels = new ArrayList<>();
+
+        boolean isEmpty() { return sites.isEmpty() && lives.isEmpty() && channels.isEmpty(); }
+    }
+
+    private List<SiteDef> sites = Collections.emptyList();
+    private List<LiveDef> lives = Collections.emptyList();
+    private List<String> epgUrls = new ArrayList<>();
+    private Map<String, Map<String, String>> headerRules = Collections.emptyMap();
 
     private SharedPreferences prefs;
     private LanPushServer lanPushServer;
@@ -119,8 +142,9 @@ public class MainActivity extends Activity {
     private TextView statusBanner;
     private LegacyPlaybackSession playback;
 
-    private final List<VodItem> vodItems = new ArrayList<>();
-    private final List<LegacyPlaybackSession.Entry> liveQueue = new ArrayList<>();
+    private List<LegacyPlaybackSession.Entry> liveQueue = new ArrayList<>();
+    private String activeKeyword = "";
+    private boolean usingTestSource;
     private String currentTab = "home";
     private int activeSiteIndex = 0;
 
@@ -165,11 +189,8 @@ public class MainActivity extends Activity {
                 handleLanPush(payload);
             }
         });
-        lanPushServer.ensureStarted();
-
-        loadInitialConfig();
         showHome();
-        root.post(clockTick);
+        configIo.execute(() -> publishConfig(readInitialConfig(), ""));
     }
 
     private void buildTopBar() {
@@ -217,17 +238,44 @@ public class MainActivity extends Activity {
         parent.addView(b, lp);
     }
 
-    private void loadInitialConfig() {
+    private ParsedSources readInitialConfig() {
         if (prefs.getBoolean(KEY_TEST_SOURCE_ENABLED, false)) {
-            parseConfigText(readBundledTestSource());
-            return;
+            return parseConfigText(readBundledTestSource());
         }
         String saved = prefs.getString(KEY_CONFIG_JSON, "");
         if (saved != null && !prefs.getBoolean(KEY_USER_CONFIG_IMPORTED, false) && isOldBundledConfig(saved)) {
-            parseConfigText("");
-            return;
+            return new ParsedSources();
         }
-        parseConfigText(saved);
+        return parseConfigText(saved);
+    }
+
+    private void publishConfig(ParsedSources config, String message) {
+        boolean testing = prefs.getBoolean(KEY_TEST_SOURCE_ENABLED, false);
+        String customEpg = prefs.getString(KEY_CUSTOM_EPG, "");
+        if (customEpg != null && !customEpg.isEmpty() && !config.epgUrls.contains(customEpg)) {
+            config.epgUrls.add(0, customEpg);
+        }
+        runOnUiThread(() -> {
+            if (isDestroyed() || isFinishing()) return;
+            configRevision++;
+            sites = config.sites;
+            lives = config.lives;
+            liveQueue = config.channels;
+            headerRules = config.headerRules;
+            epgUrls = config.epgUrls;
+            usingTestSource = testing;
+            activeSiteIndex = Math.min(activeSiteIndex, Math.max(0, sites.size() - 1));
+            if ("home".equals(currentTab)) showHome();
+            if ("live".equals(currentTab)) showLive();
+            if ("vod".equals(currentTab)) showVod(activeKeyword);
+            if (!message.isEmpty()) showBanner(message);
+        });
+    }
+
+    private void postBanner(String message) {
+        runOnUiThread(() -> {
+            if (!isDestroyed() && !isFinishing()) showBanner(message);
+        });
     }
 
     private static boolean isOldBundledConfig(String saved) {
@@ -253,35 +301,30 @@ public class MainActivity extends Activity {
         }
     }
 
-    private boolean setUserConfig(String content) {
-        List<SiteDef> oldSites = new ArrayList<>(sites);
-        List<LiveDef> oldLives = new ArrayList<>(lives);
-        List<LegacyPlaybackSession.Entry> oldQueue = new ArrayList<>(liveQueue);
-        List<String> oldEpg = new ArrayList<>(epgUrls);
-        Map<String, Map<String, String>> oldHeaders = new HashMap<>(headerRules);
-        int oldRevision = configRevision;
-        parseConfigText(content);
-        if (sites.isEmpty() && lives.isEmpty() && liveQueue.isEmpty()) {
-            sites.clear(); sites.addAll(oldSites);
-            lives.clear(); lives.addAll(oldLives);
-            liveQueue.clear(); liveQueue.addAll(oldQueue);
-            epgUrls.clear(); epgUrls.addAll(oldEpg);
-            headerRules.clear(); headerRules.putAll(oldHeaders);
-            configRevision = oldRevision;
-            showBanner("没有识别到可用的配置，已保留原有配置。");
-            return false;
+    private void setUserConfig(String content, String message) {
+        ParsedSources config = parseConfigText(content);
+        if (config.isEmpty()) {
+            postBanner("没有识别到可用的配置，已保留原有配置。");
+            return;
         }
-        prefs.edit().putString(KEY_CONFIG_JSON, content)
-                .putBoolean(KEY_USER_CONFIG_IMPORTED, true).putBoolean(KEY_TEST_SOURCE_ENABLED, false).apply();
-        return true;
+        if (!prefs.edit().putString(KEY_CONFIG_JSON, content)
+                .putBoolean(KEY_USER_CONFIG_IMPORTED, true).putBoolean(KEY_TEST_SOURCE_ENABLED, false).commit()) {
+            postBanner("保存配置失败，请检查存储空间。");
+            return;
+        }
+        publishConfig(config, message + "（" + config.sites.size() + " 点播源 · "
+                + (config.lives.size() + (config.channels.isEmpty() ? 0 : 1)) + " 直播）");
     }
 
     private void toggleBundledTestSource() {
-        if (prefs.getBoolean(KEY_TEST_SOURCE_ENABLED, false)) {
-            prefs.edit().putBoolean(KEY_TEST_SOURCE_ENABLED, false).apply();
-            loadInitialConfig();
-            showHome();
-            showBanner("已退出测试配置，已恢复原有配置。");
+        if (usingTestSource) {
+            configIo.execute(() -> {
+                if (prefs.edit().putBoolean(KEY_TEST_SOURCE_ENABLED, false).commit()) {
+                    publishConfig(readInitialConfig(), "已退出测试配置，已恢复原有配置。");
+                } else {
+                    postBanner("保存配置失败，请检查存储空间。");
+                }
+            });
             return;
         }
         new AlertDialog.Builder(this)
@@ -289,39 +332,52 @@ public class MainActivity extends Activity {
                 .setMessage("测试配置含第三方点播、直播和节目表地址。启用后，使用相关功能时会访问这些地址。"
                         + "请先核实内容使用权限，仅在确认有权使用时继续。原有配置会保留，可随时切回。")
                 .setNegativeButton("取消", null)
-                .setPositiveButton("确认导入并启用", (dialog, which) -> {
-                    String bundled = readBundledTestSource();
-                    if (bundled.isEmpty()) {
-                        showBanner("读取内置测试配置失败。");
-                        return;
+                .setPositiveButton("确认导入并启用", (dialog, which) -> configIo.execute(() -> {
+                    ParsedSources config = parseConfigText(readBundledTestSource());
+                    if (config.isEmpty()) {
+                        postBanner("读取内置测试配置失败。");
+                    } else if (prefs.edit().putBoolean(KEY_TEST_SOURCE_ENABLED, true).commit()) {
+                        publishConfig(config, "已启用测试配置。可在首页切回我的配置。");
+                    } else {
+                        postBanner("保存配置失败，请检查存储空间。");
                     }
-                    prefs.edit().putBoolean(KEY_TEST_SOURCE_ENABLED, true).apply();
-                    parseConfigText(bundled);
-                    showHome();
-                    showBanner("已启用测试配置。可在首页切回我的配置。");
-                }).show();
+                })).show();
     }
 
-    private void parseConfigText(String text) {
-        configRevision++;
-        sites.clear();
-        lives.clear();
-        liveQueue.clear();
-        epgUrls.clear();
-        headerRules.clear();
-        String customEpg = prefs.getString(KEY_CUSTOM_EPG, "");
-        if (customEpg != null && !customEpg.trim().isEmpty()) epgUrls.add(customEpg.trim());
-        if (text == null) return;
-        String trimmed = text.replace("\uFEFF", "").trim();
-        if (trimmed.isEmpty()) return;
+    private static JSONObject parseJsonObject(String text) throws Exception {
+        // JSONTokener uses recursion on API 19; validate nesting with the streaming reader first.
+        try (JsonReader reader = new JsonReader(new StringReader(text))) {
+            reader.setLenient(true);
+            int depth = 0;
+            for (JsonToken token = reader.peek(); token != JsonToken.END_DOCUMENT; token = reader.peek()) {
+                switch (token) {
+                    case BEGIN_ARRAY:
+                    case BEGIN_OBJECT:
+                        if (++depth > 64) throw new org.json.JSONException("JSON 内容嵌套过深");
+                        if (token == JsonToken.BEGIN_ARRAY) reader.beginArray();
+                        else reader.beginObject();
+                        break;
+                    case END_ARRAY: reader.endArray(); depth--; break;
+                    case END_OBJECT: reader.endObject(); depth--; break;
+                    case NAME: reader.nextName(); break;
+                    default: reader.skipValue();
+                }
+            }
+        }
+        return new JSONObject(text);
+    }
 
+    private ParsedSources parseConfigText(String text) {
+        ParsedSources config = new ParsedSources();
+        if (text == null) return config;
+        String trimmed = text.replace("\uFEFF", "").trim();
+        if (trimmed.isEmpty()) return config;
         if (!trimmed.startsWith("{")) {
-            // M3U / TXT 直播文本直接解析
-            liveQueue.addAll(parseLiveChannels(trimmed, epgUrls));
-            return;
+            config.channels = parseLiveChannels(trimmed, config.epgUrls);
+            return config;
         }
         try {
-            JSONObject obj = new JSONObject(trimmed);
+            JSONObject obj = parseJsonObject(trimmed);
             JSONArray sArr = obj.optJSONArray("sites");
             if (sArr != null) {
                 for (int i = 0; i < sArr.length(); i++) {
@@ -332,7 +388,7 @@ public class MainActivity extends Activity {
                     if (api.endsWith(".js") || api.endsWith(".py")) continue;
                     String name = s.optString("name", "片源" + (i + 1));
                     String key = s.optString("key", "s" + i);
-                    sites.add(new SiteDef(key, name, api));
+                    config.sites.add(new SiteDef(key, name, api));
                 }
             }
             JSONArray lArr = obj.optJSONArray("lives");
@@ -343,8 +399,8 @@ public class MainActivity extends Activity {
                     String url = l.optString("url", "").trim();
                     if (!url.startsWith("http://") && !url.startsWith("https://")) continue;
                     String epg = l.optString("epg", "").trim();
-                    if (!epg.isEmpty() && !epgUrls.contains(epg)) epgUrls.add(epg);
-                    lives.add(new LiveDef(l.optString("name", "直播源"), url, epg));
+                    if (!epg.isEmpty() && !config.epgUrls.contains(epg)) config.epgUrls.add(epg);
+                    config.lives.add(new LiveDef(l.optString("name", "直播源"), url, epg));
                 }
             }
             JSONArray hArr = obj.optJSONArray("headers");
@@ -361,11 +417,13 @@ public class MainActivity extends Activity {
                         String k = it.next();
                         m.put(k, mapObj.optString(k, ""));
                     }
-                    headerRules.put(host, m);
+                    config.headerRules.put(host, m);
                 }
             }
         } catch (Exception ignored) {
+            return new ParsedSources();
         }
+        return config;
     }
 
     private void showBanner(String msg) {
@@ -374,6 +432,7 @@ public class MainActivity extends Activity {
     }
 
     private void showHome() {
+        cancelVodSearch();
         currentTab = "home";
         contentHost.removeAllViews();
         LinearLayout box = new LinearLayout(this);
@@ -391,9 +450,8 @@ public class MainActivity extends Activity {
         addBigTile(row, "看电视直播", "上下切台 · 节目表", 0xFF193A38, new Runnable() { @Override public void run() { showLive(); } });
         addBigTile(row, "点播浏览", sites.size() + " 个点播源", 0xFF1D3147, new Runnable() { @Override public void run() { showVod(""); } });
         addBigTile(row, "手机扫码配源", "推链接 / JSON / 搜片", 0xFF2B2745, new Runnable() { @Override public void run() { showQrConfig(); } });
-        boolean testing = prefs.getBoolean(KEY_TEST_SOURCE_ENABLED, false);
-        addBigTile(row, testing ? "切回我的配置" : "一键导入测试源",
-                testing ? "当前已启用测试配置" : "第三方地址，确认后启用", 0xFF1B2735,
+        addBigTile(row, usingTestSource ? "切回我的配置" : "一键导入测试源",
+                usingTestSource ? "当前已启用测试配置" : "第三方地址，确认后启用", 0xFF1B2735,
                 this::toggleBundledTestSource);
         box.addView(row);
 
@@ -432,8 +490,18 @@ public class MainActivity extends Activity {
         row.addView(card, lp);
     }
 
+    private void cancelVodSearch() {
+        searchGeneration++;
+        for (Future<?> request : searchTasks) request.cancel(true);
+        searchTasks.clear();
+        io.purge();
+    }
+
     private void showVod(final String keyword) {
+        cancelVodSearch();
+        final int generation = searchGeneration;
         currentTab = "vod";
+        activeKeyword = keyword;
         contentHost.removeAllViews();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -487,7 +555,7 @@ public class MainActivity extends Activity {
 
         final ListView listView = new ListView(this);
         listView.setDividerHeight(dp(4));
-        vodItems.clear();
+        final List<VodItem> vodItems = new ArrayList<>();
         final BaseAdapter adapter = new BaseAdapter() {
             @Override public int getCount() { return vodItems.size(); }
             @Override public Object getItem(int p) { return vodItems.get(p); }
@@ -521,60 +589,69 @@ public class MainActivity extends Activity {
                 ? Collections.singletonList(sites.get(Math.min(activeSiteIndex, sites.size() - 1)))
                 : new ArrayList<>(sites);
 
-        for (final SiteDef site : targets) {
-            io.execute(new Runnable() {
-                @Override public void run() {
-                    try {
-                        String sep = site.api.contains("?") ? "&" : "?";
-                        String url = keyword.isEmpty()
-                                ? site.api + sep + "ac=detail&pg=1"
-                                : site.api + sep + "ac=detail&pg=1&wd=" + URLEncoder.encode(keyword, "UTF-8");
-                        SourceReader.Result res = SourceReader.read(url, null, 8000);
-                        JSONObject json = new JSONObject(res.text.trim().replace("\uFEFF", ""));
-                        JSONArray arr = json.optJSONArray("list");
-                        final List<VodItem> batch = new ArrayList<>();
-                        if (arr != null) {
-                            for (int i = 0; i < arr.length(); i++) {
-                                JSONObject o = arr.optJSONObject(i);
-                                if (o == null) continue;
-                                String id = o.optString("vod_id", "").trim();
-                                String name = o.optString("vod_name", "").trim();
-                                if (!id.isEmpty() && !name.isEmpty()) {
-                                    batch.add(new VodItem(id, name, o.optString("vod_remarks", ""),
-                                            o.optString("vod_year", ""), o.optString("vod_area", ""), site));
-                                }
-                            }
-                        }
-                        runOnUiThread(new Runnable() {
-                            @Override public void run() {
-                                if (!"vod".equals(currentTab)) return;
-                                vodItems.addAll(batch);
-                                adapter.notifyDataSetChanged();
-                                stateText.setText("已加载 " + vodItems.size() + " 部影片");
-                            }
-                        });
-                    } catch (Exception ignored) {
-                    }
+        final int workerCount = Math.min(SEARCH_WORKERS, targets.size());
+        final int[] completed = {0};
+        for (int worker = 0; worker < workerCount; worker++) {
+            final int first = worker;
+            searchTasks.add(io.submit(() -> {
+                for (int i = first; i < targets.size(); i += workerCount) {
+                    if (generation != searchGeneration || Thread.currentThread().isInterrupted()) return;
+                    List<VodItem> batch = searchSite(targets.get(i), keyword);
+                    runOnUiThread(() -> {
+                        if (generation != searchGeneration || isDestroyed()) return;
+                        completed[0]++;
+                        vodItems.addAll(batch);
+                        adapter.notifyDataSetChanged();
+                        if (!vodItems.isEmpty()) stateText.setText("已加载 " + vodItems.size() + " 部影片");
+                        else if (completed[0] == targets.size()) stateText.setText("未找到可用影片，请更换关键词或片源。");
+                    });
                 }
-            });
+            }));
         }
     }
 
+    private List<VodItem> searchSite(SiteDef site, String keyword) {
+        List<VodItem> batch = new ArrayList<>();
+        try {
+            String sep = site.api.contains("?") ? "&" : "?";
+            String url = site.api + sep + "ac=detail&pg=1";
+            if (!keyword.isEmpty()) url += "&wd=" + URLEncoder.encode(keyword, "UTF-8");
+            SourceReader.Result result = SourceReader.read(url, null, 8000);
+            JSONArray items = parseJsonObject(result.text.trim().replace("\uFEFF", "")).optJSONArray("list");
+            if (items == null) return batch;
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                String id = item.optString("vod_id", "").trim();
+                String name = item.optString("vod_name", "").trim();
+                if (!id.isEmpty() && !name.isEmpty()) {
+                    batch.add(new VodItem(id, name, item.optString("vod_remarks", ""),
+                            item.optString("vod_year", ""), item.optString("vod_area", ""), site));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return batch;
+    }
+
     private void openVodDetail(final VodItem item) {
+        final int generation = searchGeneration;
+        final Map<String, Map<String, String>> rules = headerRules;
         Toast.makeText(this, "正在获取「" + item.name + "」选集…", Toast.LENGTH_SHORT).show();
         io.execute(new Runnable() {
             @Override public void run() {
                 try {
                     String sep = item.site.api.contains("?") ? "&" : "?";
                     SourceReader.Result res = SourceReader.read(item.site.api + sep + "ac=detail&ids=" + URLEncoder.encode(item.id, "UTF-8"), null, 9000);
-                    JSONObject json = new JSONObject(res.text.trim().replace("\uFEFF", ""));
+                    JSONObject json = parseJsonObject(res.text.trim().replace("\uFEFF", ""));
                     JSONArray list = json.optJSONArray("list");
                     if (list == null || list.length() == 0) return;
                     JSONObject info = list.getJSONObject(0);
                     String playUrl = info.optString("vod_play_url", "");
-                    final List<LegacyPlaybackSession.Entry> eps = parseEpisodes(item, playUrl);
+                    final List<LegacyPlaybackSession.Entry> eps = parseEpisodes(item, playUrl, rules);
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
+                            if (generation != searchGeneration || isDestroyed()) return;
                             if (eps.isEmpty()) {
                                 Toast.makeText(MainActivity.this, "该片暂无可播线路", Toast.LENGTH_SHORT).show();
                                 return;
@@ -589,7 +666,7 @@ public class MainActivity extends Activity {
                                     .setTitle(item.name)
                                     .setItems(names, new DialogInterface.OnClickListener() {
                                         @Override public void onClick(DialogInterface d, int which) {
-                                            openPlayer(eps, which);
+                                            if (generation == searchGeneration) openPlayer(eps, which);
                                         }
                                     }).show();
                         }
@@ -600,7 +677,8 @@ public class MainActivity extends Activity {
         });
     }
 
-    private List<LegacyPlaybackSession.Entry> parseEpisodes(VodItem item, String vodPlayUrl) {
+    private List<LegacyPlaybackSession.Entry> parseEpisodes(VodItem item, String vodPlayUrl,
+            Map<String, Map<String, String>> rules) {
         List<LegacyPlaybackSession.Entry> out = new ArrayList<>();
         if (vodPlayUrl == null || vodPlayUrl.trim().isEmpty()) return out;
         String[] groups = vodPlayUrl.split("\\$\\$\\$");
@@ -617,27 +695,50 @@ public class MainActivity extends Activity {
             String url = idx >= 0 ? seg.substring(idx + 1).trim() : seg;
             if (!url.startsWith("http://") && !url.startsWith("https://")) continue;
             if (url.endsWith(".html") || url.endsWith(".htm")) continue;
-            Map<String, String> h = matchHeaders(url);
+            Map<String, String> h = matchHeaders(url, rules);
             out.add(new LegacyPlaybackSession.Entry(item.site.key + ":" + item.id + ":" + i,
                     item.name, epName, "", "", "", Collections.singletonList(url), h, false));
         }
         return out;
     }
 
-    private Map<String, String> matchHeaders(String url) {
+    private static Map<String, String> matchHeaders(String url, Map<String, Map<String, String>> rules) {
         Map<String, String> out = new HashMap<>();
         try {
-            String host = new java.net.URL(url).getHost();
-            if (host == null) return out;
-            for (Map.Entry<String, Map<String, String>> rule : headerRules.entrySet()) {
-                String pat = rule.getKey().replace(".", "\\.").replace("*", ".*");
-                if (host.matches("(?i)^" + pat + "$")) out.putAll(rule.getValue());
+            java.net.URL target = new java.net.URL(url);
+            String host = target.getHost().toLowerCase(Locale.ROOT);
+            int port = target.getPort();
+            String authority = port == -1 || port == target.getDefaultPort() ? host : host + ":" + port;
+            for (Map.Entry<String, Map<String, String>> rule : rules.entrySet()) {
+                String pattern = rule.getKey().toLowerCase(Locale.ROOT);
+                if (pattern.length() <= 1024 && matchesHost(pattern.contains(":") ? authority : host, pattern)) {
+                    out.putAll(rule.getValue());
+                }
             }
-        } catch (Exception ignored) {}
+        } catch (java.net.MalformedURLException ignored) {
+        }
         return out;
     }
 
+    private static boolean matchesHost(String host, String pattern) {
+        String[] parts = pattern.split("\\*", -1);
+        if (parts.length == 1) return host.equals(pattern);
+        String prefix = parts[0];
+        String suffix = parts[parts.length - 1];
+        if (!host.startsWith(prefix) || !host.endsWith(suffix)) return false;
+        int offset = prefix.length();
+        int end = host.length() - suffix.length();
+        for (int i = 1; i < parts.length - 1; i++) {
+            if (parts[i].isEmpty()) continue;
+            int index = host.indexOf(parts[i], offset);
+            if (index < 0 || index + parts[i].length() > end) return false;
+            offset = index + parts[i].length();
+        }
+        return offset <= end;
+    }
+
     private void showLive() {
+        cancelVodSearch();
         currentTab = "live";
         contentHost.removeAllViews();
         LinearLayout box = new LinearLayout(this);
@@ -650,13 +751,14 @@ public class MainActivity extends Activity {
 
         final ListView listView = new ListView(this);
         listView.setDividerHeight(dp(4));
+        final List<LegacyPlaybackSession.Entry> channels = liveQueue;
         final BaseAdapter adapter = new BaseAdapter() {
-            @Override public int getCount() { return liveQueue.size(); }
-            @Override public Object getItem(int p) { return liveQueue.get(p); }
+            @Override public int getCount() { return channels.size(); }
+            @Override public Object getItem(int p) { return channels.get(p); }
             @Override public long getItemId(int p) { return p; }
             @Override public View getView(int pos, View cv, ViewGroup parent) {
                 TextView tv = cv instanceof TextView ? (TextView) cv : new TextView(MainActivity.this);
-                LegacyPlaybackSession.Entry ch = liveQueue.get(pos);
+                LegacyPlaybackSession.Entry ch = channels.get(pos);
                 tv.setText(String.format(Locale.ROOT, "%02d  %s  [%s · %d 线]", pos + 1, ch.title, ch.group, ch.urls.size()));
                 tv.setTextColor(Color.WHITE);
                 tv.setTextSize(15);
@@ -668,14 +770,14 @@ public class MainActivity extends Activity {
         listView.setAdapter(adapter);
         listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override public void onItemClick(AdapterView<?> p, View v, int pos, long id) {
-                if (pos >= 0 && pos < liveQueue.size()) openPlayer(liveQueue, pos);
+                if (pos >= 0 && pos < channels.size()) openPlayer(channels, pos);
             }
         });
         box.addView(listView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         contentHost.addView(box);
 
-        if (!liveQueue.isEmpty()) {
-            state.setText("已就绪 " + liveQueue.size() + " 个频道（遥控器上下切台 · 左右换线 · OK 看节目表）");
+        if (!channels.isEmpty()) {
+            state.setText("已就绪 " + channels.size() + " 个频道（遥控器上下切台 · 左右换线 · OK 看节目表）");
             return;
         }
         if (lives.isEmpty()) {
@@ -707,14 +809,14 @@ public class MainActivity extends Activity {
                 }
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
-                        if (requestedRevision != configRevision) return;
+                        if (requestedRevision != configRevision || box.getParent() != contentHost || isDestroyed()) return;
                         for (String url : playlistEpgUrls) if (!epgUrls.contains(url)) epgUrls.add(url);
-                        liveQueue.clear();
-                        liveQueue.addAll(merged.values());
+                        channels.clear();
+                        channels.addAll(merged.values());
                         adapter.notifyDataSetChanged();
-                        state.setText(liveQueue.isEmpty()
+                        state.setText(channels.isEmpty()
                                 ? "直播列表暂不可达，请检查网络或通过扫码更换直播源。"
-                                : "已加载 " + liveQueue.size() + " 个频道（点击进入全屏播放，上下键切台）");
+                                : "已加载 " + channels.size() + " 个频道（点击进入全屏播放，上下键切台）");
                     }
                 });
             }
@@ -804,6 +906,7 @@ public class MainActivity extends Activity {
     }
 
     private void showQrConfig() {
+        cancelVodSearch();
         currentTab = "qr";
         contentHost.removeAllViews();
         JSONObject info = lanPushServer.getStatusJson();
@@ -864,62 +967,38 @@ public class MainActivity extends Activity {
     }
 
     private void handleLanPush(final JSONObject payload) {
-        final String action = payload.optString("action", "");
+        String action = payload.optString("action", "");
         if ("search".equals(action)) {
-            final String kw = payload.optString("keyword", "").trim();
-            if (kw.isEmpty()) return;
-            runOnUiThread(new Runnable() {
-                @Override public void run() {
-                    closePlayer();
-                    showBanner("收到手机远程搜片：「" + kw + "」");
-                    showVod(kw);
+            String keyword = payload.optString("keyword").trim();
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                closePlayer();
+                showBanner("收到手机远程搜片：「" + keyword + "」");
+                showVod(keyword);
+            });
+        } else if ("epg".equals(action)) {
+            String url = payload.optString("url").trim();
+            configIo.execute(() -> {
+                if (!prefs.edit().putString(KEY_CUSTOM_EPG, url).commit()) {
+                    postBanner("保存 EPG 地址失败，请检查存储空间。");
+                    return;
                 }
+                runOnUiThread(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    if (!epgUrls.contains(url)) epgUrls.add(0, url);
+                    showBanner("已更新 EPG 节目表地址：" + url);
+                });
             });
-            return;
-        }
-        if ("epg".equals(action)) {
-            final String u = payload.optString("url", "").trim();
-            if (u.isEmpty()) return;
-            prefs.edit().putString(KEY_CUSTOM_EPG, u).apply();
-            if (!epgUrls.contains(u)) epgUrls.add(0, u);
-            runOnUiThread(new Runnable() {
-                @Override public void run() { showBanner("已更新 EPG 节目表地址：" + u); }
-            });
-            return;
-        }
-        if ("text".equals(action)) {
-            final String content = payload.optString("content", "").trim();
-            if (content.isEmpty()) return;
-            runOnUiThread(new Runnable() {
-                @Override public void run() {
-                    if (!setUserConfig(content)) return;
-                    showBanner("手机推送配置已生效（" + sites.size() + " 点播源 · " + (lives.size() + (liveQueue.isEmpty() ? 0 : 1)) + " 直播）");
-                    if ("home".equals(currentTab)) showHome();
-                }
-            });
-            return;
-        }
-        if ("url".equals(action)) {
-            final String u = payload.optString("url", "").trim();
-            if (u.isEmpty()) return;
-            io.execute(new Runnable() {
-                @Override public void run() {
-                    try {
-                        SourceReader.Result res = SourceReader.read(u, null, 15_000);
-                        runOnUiThread(new Runnable() {
-                            @Override public void run() {
-                                if (!setUserConfig(res.text)) return;
-                                showBanner("已拉取手机推送的订阅（" + sites.size() + " 点播源 · " + lives.size() + " 直播源）");
-                                if ("home".equals(currentTab)) showHome();
-                            }
-                        });
-                    } catch (Exception err) {
-                        runOnUiThread(new Runnable() {
-                            @Override public void run() {
-                                showBanner("拉取手机推送地址失败，请检查地址是否可访问");
-                            }
-                        });
-                    }
+        } else if ("text".equals(action)) {
+            String content = payload.optString("content").trim();
+            configIo.execute(() -> setUserConfig(content, "手机推送配置已生效"));
+        } else if ("url".equals(action)) {
+            String url = payload.optString("url").trim();
+            configIo.execute(() -> {
+                try {
+                    setUserConfig(SourceReader.read(url, null, 15_000).text, "已拉取手机推送的订阅");
+                } catch (Exception error) {
+                    postBanner("拉取手机推送地址失败，请检查地址是否可访问");
                 }
             });
         }
@@ -962,6 +1041,18 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        root.post(clockTick);
+    }
+
+    @Override
+    protected void onStop() {
+        root.removeCallbacks(clockTick);
+        super.onStop();
+    }
+
+    @Override
     protected void onPause() {
         if (playback != null) playback.suspend();
         super.onPause();
@@ -969,9 +1060,12 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        root.removeCallbacks(clockTick);
         closePlayer();
+        cancelVodSearch();
         if (lanPushServer != null) lanPushServer.stop();
         io.shutdownNow();
+        configIo.shutdownNow();
         super.onDestroy();
     }
 

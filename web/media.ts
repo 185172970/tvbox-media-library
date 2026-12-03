@@ -1,3 +1,4 @@
+import { matchHeaderRules } from '../src/shared/headerRules'
 import { asArray, buildCmsBrowseUrl, buildCmsUrl, isCmsOk, normalizeClasses } from '../src/shared/cms'
 import type { CmsFilterParams, CmsQuery } from '../src/shared/cms'
 import { buildCategoryBuckets, isCommentaryTitle } from '../src/shared/categoryTree'
@@ -322,27 +323,6 @@ export function buildBundledTestSource(): Source {
     channels: []
   })
   return { ...source, bundledVersion: TEST_SOURCE_CONSENT_VERSION }
-}
-
-export function matchHeaderRules(url: string, rules: HeaderRule[] = []): Record<string, string> {
-  if (!rules.length) return {}
-  let host = ''
-  try {
-    host = new URL(url.split('|')[0]).host
-  } catch {
-    return {}
-  }
-  const merged: Record<string, string> = {}
-  for (const rule of rules) {
-    const pattern = rule.host?.trim()
-    if (!pattern) continue
-    const re = new RegExp(
-      '^' + pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$',
-      'i'
-    )
-    if (re.test(host)) Object.assign(merged, rule.header ?? {})
-  }
-  return merged
 }
 
 export function episodeQueue(

@@ -48,10 +48,14 @@ export function Settings(): JSX.Element {
   }
 
   async function pick(): Promise<void> {
-    const picked = await window.api.sources.pickFile()
-    if (!picked) return
-    setUrl(picked)
-    if (!name.trim()) setName(guessName(picked))
+    try {
+      const picked = await window.api.sources.pickFile()
+      if (!picked) return
+      setUrl(picked)
+      if (!name.trim()) setName(guessName(picked))
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'danger')
+    }
   }
 
   async function enableTestSource(): Promise<void> {
@@ -794,19 +798,20 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
         <div className="divider" />
 
         <div className="field">
-          <label>外部播放器命令</label>
+          <label>外部播放器</label>
           <input
             className="input"
-            placeholder="留空则自动探测 PotPlayer / mpv / VLC"
+            placeholder="自动选择已检测到的播放器"
             value={draft.externalPlayer.command}
-            onChange={(e) =>
-              patchDraft({ externalPlayer: { ...draft.externalPlayer, command: e.target.value } })
-            }
+            readOnly
           />
-          <div className="field-hint">
-            参数模板用 <span className="mono">{'{url}'}</span> 代表播放地址，多个参数用空格分隔，例如{' '}
-            <span className="mono">--fullscreen {'{url}'}</span>
-          </div>
+          {draft.externalPlayer.command && (
+            <button type="button" className="btn btn-sm" onClick={() =>
+              patchDraft({ externalPlayer: { ...draft.externalPlayer, command: '' } })
+            }>
+              改为自动选择
+            </button>
+          )}
         </div>
 
         <div className="field">
@@ -820,12 +825,11 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
                 <span className="fs-12 text-3">找到 {players.length} 个</span>
               ) : (
                 <span className="fs-12 text-3">
-                  一个都没找到（扫过 PotPlayer / mpv / VLC / MPC-HC / MPC-BE / KMPlayer / SMPlayer
-                  的常见安装路径，也问过 .mkv / .mp4 的默认打开方式），装在别处的话请直接填上面的路径
+                  未检测到受支持的播放器。macOS 会扫描应用程序目录中的 IINA、mpv 和 VLC。
                 </span>
               )
             ) : (
-              <span className="fs-12 text-3">留空时按 PotPlayer → mpv → VLC 的顺序自动找</span>
+              <span className="fs-12 text-3">未指定时按 PotPlayer → mpv → VLC → IINA 的顺序自动选择</span>
             )}
           </div>
         </div>
@@ -875,6 +879,9 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
               })
             }
           />
+          <div className="field-hint">
+            参数须包含独立的 <span className="mono">{'{url}'}</span>。mpv 和 VLC 可加 --fullscreen，PotPlayer 和 MPC 可加 /fullscreen。
+          </div>
         </div>
 
         <div className="hstack" style={{ marginTop: 14 }}>
