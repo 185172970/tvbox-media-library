@@ -1,5 +1,10 @@
 # 更新日志
 
+## v0.1.1
+
+- 新增 Apple Silicon（`macos-arm64.dmg`）与 Intel（`macos-x64.dmg`）安装包，配置和缓存保存在 macOS 的 Application Support 目录。
+- 推送 `main` 后自动构建并发布 macOS、Windows、Web 和 Android 产物。相同版本号的后续提交会发布为独立的预发布版本。
+
 ## v0.1.0
 
 - **PC 端 Tauri 2 轻量化架构**：基于 **Tauri 2（Rust + Windows 原生 WebView2）+ React 19 + TypeScript + Vite** 打造桌面端，移除 Electron / Chromium 冗余运行时，安装包体积由 ~100MB 骤降至 **~5–10 MB**，内存占用大幅降低；内置本机 `127.0.0.1` 流式媒体代理，自动注入防盗链 `Referer` / `User-Agent` / 站点自定义请求头并支持 HLS `.m3u8` 重写与 `Range` 拖动。

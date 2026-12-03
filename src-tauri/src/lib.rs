@@ -66,7 +66,16 @@ struct AppInfo {
     user_data: String,
 }
 
-fn resolve_data_dir(app: &AppHandle) -> PathBuf {
+#[cfg(target_os = "macos")]
+fn resolve_data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
+    // 数据存入 Application Support，避免写入已签名的 .app。
+    let data_dir = app.path().app_data_dir()?;
+    fs::create_dir_all(&data_dir)?;
+    Ok(data_dir)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn resolve_data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
     // 优先使用 exe 同级 data/（免安装便携形态）；若安装在只读目录则回退系统 app_data_dir
     let portable = if cfg!(debug_assertions) {
         std::env::current_dir()
@@ -83,7 +92,7 @@ fn resolve_data_dir(app: &AppHandle) -> PathBuf {
         let probe = portable.join(".write-test");
         if fs::write(&probe, b"ok").is_ok() {
             let _ = fs::remove_file(&probe);
-            return portable;
+            return Ok(portable);
         }
     }
 
@@ -92,7 +101,7 @@ fn resolve_data_dir(app: &AppHandle) -> PathBuf {
         .app_data_dir()
         .unwrap_or_else(|_| portable.clone());
     let _ = fs::create_dir_all(&fallback);
-    fallback
+    Ok(fallback)
 }
 
 fn sanitize_store_name(name: &str) -> Result<String, String> {
@@ -322,7 +331,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let data_dir = resolve_data_dir(app.handle());
+            let data_dir = resolve_data_dir(app.handle())?;
             let http_client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::limited(10))
                 .danger_accept_invalid_certs(true)

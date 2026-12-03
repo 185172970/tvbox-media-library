@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "TVBox Media Library",
-  "version": "0.1.0",
+  "version": "../package.json",
   "identifier": "io.github.u185172970.medialibrary.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",

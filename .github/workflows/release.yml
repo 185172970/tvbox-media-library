@@ -2,17 +2,19 @@ name: Build & Release All Platforms
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.0)'
+        description: 'Release tag (defaults to the package version)'
         required: false
-        default: 'v0.1.0'
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows:
@@ -74,6 +76,78 @@ jobs:
         with:
           name: windows-artifacts
           path: dist-release/*
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS DMG (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+            macho_arch: arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x64
+            macho_arch: x86_64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: ${{ matrix.target }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Tauri 2 macOS DMG
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: npm run build:tauri -- --ci --target "$RUST_TARGET" -- --locked
+
+      - name: Verify architecture, signature and disk image
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+          RELEASE_ARCH: ${{ matrix.arch }}
+          MACHO_ARCH: ${{ matrix.macho_arch }}
+        run: |
+          bundle="src-tauri/target/$RUST_TARGET/release/bundle"
+          app="$bundle/macos/TVBox Media Library.app"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          test "$(lipo -archs "$app/Contents/MacOS/$executable")" = "$MACHO_ARCH"
+          codesign --verify --deep --strict "$app"
+
+          set -- "$bundle"/dmg/*.dmg
+          test "$#" -eq 1
+          test -f "$1"
+          hdiutil verify "$1"
+          version=$(node -p "require('./package.json').version")
+          mkdir -p dist-release
+          cp "$1" "dist-release/TVBox-Media-Library-$version-macos-$RELEASE_ARCH.dmg"
+
+      - name: Upload macOS DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}-artifacts
+          path: dist-release/*.dmg
+          if-no-files-found: error
 
   build-web-android:
     name: Web PWA & Android (Mobile / TV / TV Legacy)
@@ -126,11 +200,16 @@ jobs:
         with:
           name: web-android-artifacts
           path: dist-release/*
+          if-no-files-found: error
 
   release:
     name: Publish GitHub Release
-    needs: [build-windows, build-web-android]
+    needs: [build-windows, build-macos, build-web-android]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-release
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -143,20 +222,56 @@ jobs:
 
       - name: Determine release tag
         id: meta
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
+          tag_commit() {
+            local refs
+            refs=$(git ls-remote origin "refs/tags/$1" "refs/tags/$1^{}") || return
+            awk '/\^\{\}$/ { peeled = $1; next } NF { tag = $1 } END { print peeled ? peeled : tag }' <<< "$refs"
+          }
+
+          version=$(node -p "require('./package.json').version")
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="$GITHUB_REF_NAME"
+          elif [[ -n "$REQUESTED_TAG" ]]; then
+            tag="$REQUESTED_TAG"
           else
-            TAG="${{ github.event.inputs.tag || 'v0.1.0' }}"
+            tag="v$version"
+            existing_commit=$(tag_commit "$tag")
+            if [[ -n "$existing_commit" && "$existing_commit" != "$GITHUB_SHA" ]]; then
+              tag="$tag-build.g${GITHUB_SHA:0:12}"
+            fi
           fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          ls -lh release-files/
+          git check-ref-format "refs/tags/$tag"
+          existing_commit=$(tag_commit "$tag")
+          if [[ -n "$existing_commit" && "$existing_commit" != "$GITHUB_SHA" ]]; then
+            echo "Tag $tag already points to $existing_commit" >&2
+            exit 1
+          fi
+
+          prerelease=false
+          if [[ "$tag" == *-* ]]; then
+            prerelease=true
+          fi
+          printf 'tag=%s\nprerelease=%s\nversion=%s\n' "$tag" "$prerelease" "$version" >> "$GITHUB_OUTPUT"
 
       - name: Create or Update GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: TVBox Media Library ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.prerelease }}
           generate_release_notes: false
           body_path: CHANGELOG.md
-          files: release-files/*
+          fail_on_unmatched_files: true
+          files: |
+            release-files/TVBox-Media-Library-${{ steps.meta.outputs.version }}-macos-arm64.dmg
+            release-files/TVBox-Media-Library-${{ steps.meta.outputs.version }}-macos-x64.dmg
+            release-files/TVBox-Media-Library-${{ steps.meta.outputs.version }}-win-x64-setup.exe
+            release-files/TVBox-Media-Library-${{ steps.meta.outputs.version }}-win-x64-portable.zip
+            release-files/TVBox-Media-Library-${{ steps.meta.outputs.version }}-web-pwa.zip
+            release-files/TVBox-Media-Library-${{ steps.meta.outputs.version }}-android-mobile.apk
+            release-files/TVBox-Media-Library-${{ steps.meta.outputs.version }}-android-tv.apk
+            release-files/TVBox-Media-Library-${{ steps.meta.outputs.version }}-android-tv-android4.apk

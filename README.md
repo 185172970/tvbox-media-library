@@ -2,18 +2,19 @@
 
 > **免责声明**：本项目仅为开源的本地媒体播放与配置管理工具，**不存储、不托管、不分发任何音视频内容**。内置示例测试源仅用于技术调试与功能演示，请遵守所在地法律法规，仅使用自有或已获合法授权的媒体源，禁止用于任何商业或侵权用途。完整条款请阅读 [免责声明与合规使用协议（DISCLAIMER.md）](DISCLAIMER.md)。
 
-面向 **Windows 桌面（Tauri 2 超轻量）、手机网页（PWA）、Android 手机、Android TV 大屏与 Android 4.4 老旧电视盒子** 的全平台开源媒体库播放器。
+面向 **Windows 与 macOS 桌面、手机网页（PWA）、Android 手机、Android TV 大屏与 Android 4.4 老旧电视盒子** 的全平台开源媒体库播放器。
 导入 TVBox JSON、M3U 或 TXT 配置后，即可浏览跨站归并分类、多维筛选、流式聚合搜片、选集续播、沉浸式电视直播（含 EPG 节目表）以及局域网手机扫码配源。
 
 本项目由 `185172970` 维护，基于 [MIT 许可证](LICENSE) 开源。
 
 ---
 
-## 全平台客户端一览（v0.1.0）
+## 全平台客户端一览（v0.1.1）
 
 | 平台 / 版本 | 包名 / 形态 | 系统要求 | 核心技术 | 特点与适用场景 |
 | --- | --- | --- | --- | --- |
 | **Windows 桌面端** | Tauri 2 NSIS 安装包 / 免安装 ZIP（**~5–10 MB**） | Windows 10 / 11（内置 WebView2） | Rust + Tauri 2 + React 19 + ArtPlayer + hls.js（支持外部播放器） | Cinema Atelier 曜石影院/温润画廊双主题、焦点幕布首页、本机流式防盗链代理、画质体积探测、双阶段筛选、AI 剧情总结、后台保活 |
+| **macOS 桌面端** | Apple Silicon `macos-arm64.dmg` / Intel `macos-x64.dmg` | macOS 11 或更新版本 | Rust + Tauri 2 + 系统 WKWebView | 配置和缓存保存在 `~/Library/Application Support/io.github.u185172970.medialibrary.desktop/` |
 | **手机网页端（PWA）** | 静态站点 `dist-web/` | iOS Safari / 现代浏览器 | HTML5 Video + hls.js | 响应式移动端/TV 布局，iOS 可「添加到主屏幕」作 Web App |
 | **Android 手机通用版** | `io.github.u185172970.medialibrary` | Android 8.0+ (API 26) | **AndroidX Media3 ExoPlayer 1.5** | 手机自适应界面，支持切换电视模式、局域网扫码推送、HTTP/HTTPS 全协议 |
 | **Android TV 专用版** | `io.github.u185172970.medialibrary.tv` | Android 8.0+ (API 26) | **AndroidX Media3 ExoPlayer 1.5** | 强制横屏 10-foot 大屏 UI、五大金刚键首页、实时时钟、扫码配源与遥控器深度适配 |
@@ -24,7 +25,7 @@
 ## 核心特性
 
 ### 1. 超轻量桌面端（Tauri 2 + Rust 流式媒体代理）
-- **体积减重 >90%**：采用系统原生 WebView2 + Rust 后端，不再捆绑 240MB+ 的 Chromium 与 Node 运行时，单包体积仅 **~5–10 MB**，冷启动极快。
+- **轻量桌面应用**：采用系统原生 WebView（Windows WebView2 / macOS WKWebView）和 Rust 后端，Windows 安装包约 **5–10 MB**。
 - **本机流式代理**：启动后自动在 `127.0.0.1` 监听随机空闲端口，自动为 `.m3u8` / `.ts` / `.mp4` 与防盗链海报注入 `User-Agent`、`Referer` 与站点 `headers` 规则，并支持 HTTP `Range` 拖拽定位。
 - **Cinema Atelier 视觉体系**：默认「曜石影院」深色与「温润画廊」浅色双主题，内置 5 款影院强调色预设，首页聚焦焦点幕布与海报墙，详情页配备氛围模糊海报头图与多源画质对比。
 
@@ -40,7 +41,7 @@
 
 ## 开发与全平台构建
 
-环境要求：Node.js 22+、Rust（稳定版，用于构建 Windows 桌面端）；构建 Android APK 需要 JDK 17/21 与 Android SDK Platform 36（设置 `ANDROID_HOME`）。
+环境要求为 Node.js 22+，桌面端需要稳定版 Rust，macOS 打包另需 Xcode 工具链。构建 Android APK 需要 JDK 17/21 与 Android SDK Platform 36（设置 `ANDROID_HOME`）。
 
 ```bash
 # 1. 安装依赖
@@ -51,13 +52,23 @@ npm run typecheck
 npm test
 
 # 3. 构建各端产物
-npm run dev:tauri              # 启动 Windows Tauri 2 桌面端开发模式
-npm run build:tauri            # 打包 Windows Tauri 2 安装包（src-tauri/target/release/bundle/）
+npm run dev:tauri              # 启动 Tauri 2 桌面端开发模式
+npm run build:tauri            # 打包当前平台的桌面版（Windows NSIS / macOS DMG）
 npm run build:web              # 构建手机/TV 网页版静态资源（dist-web/）
 npm run build:android          # 同时构建全部 3 个 Android APK（mobile / tv / tv-legacy）
 ```
 
-> 推送 `v*` 标签或手动触发 `.github/workflows/release.yml` 即可在 GitHub Actions 自动构建全平台包（Windows 安装包 + 便携 ZIP + Web PWA + 3 个 Android APK）并发布到 GitHub Releases。
+在 Mac 上可显式构建两个架构的 DMG。产物位于 `src-tauri/target/<target>/release/bundle/dmg/`。
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+npm run build:tauri -- --target aarch64-apple-darwin
+npm run build:tauri -- --target x86_64-apple-darwin
+```
+
+推送 `main` 后，GitHub Actions 会构建并发布两个 macOS DMG、Windows 安装包和便携 ZIP、Web PWA 以及三个 Android APK。新版本号会生成正式 Release。同一版本号的后续提交发布为带提交哈希的预发布版本。推送 `v*` 标签和手动触发也受支持。
+
+macOS DMG 使用临时签名（ad-hoc），尚未经过 Apple 公证。首次打开时，系统可能要求在「隐私与安全性」中确认。
 
 ---
 
@@ -66,9 +77,9 @@ npm run build:android          # 同时构建全部 3 个 Android APK（mobile /
 | 路径 | 说明 |
 | --- | --- |
 | `src/shared/` | 跨端共享核心：TVBox 配置解析、CMS 协议、跨站分类树归并、多维筛选归一化、直播列表与 EPG 节目表解析、宽松 JSON 容错 |
-| `src/renderer/` | Windows 桌面端 React 19 + Cinema Atelier 双主题界面 |
+| `src/renderer/` | Windows / macOS 桌面端 React 19 + Cinema Atelier 双主题界面 |
 | `src/desktop/`、`src/main/services/` | 桌面端核心业务引擎（聚合搜索、分类浏览、解析引擎、画质探测、AI 总结）与 Tauri 原生桥接层 |
-| `src-tauri/` | Rust 后端：无 CORS 网络请求、便携 `data/` 存储、`127.0.0.1` 流式媒体代理、本机外部播放器探测与拉起 |
+| `src-tauri/` | Rust 后端：无 CORS 网络请求、Windows 便携 `data/` 与 macOS 应用数据目录、`127.0.0.1` 流式媒体代理、本机外部播放器探测与拉起 |
 | `web/` | 手机网页、PWA 与 Android 8+ 手机/TV 共用前端界面 |
 | `android/` | Android 三风味客户端（`mobile` / `tv` / `tvLegacy`） |
 | `.github/workflows/release.yml` | 全平台自动化构建与 GitHub Release 发布流水线 |
