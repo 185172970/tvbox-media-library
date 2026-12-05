@@ -65,6 +65,8 @@ android {
 dependencies {
     androidTestImplementation 'androidx.test:runner:1.5.2'
     androidTestImplementation 'junit:junit:4.13.2'
+    // AndroidX test storage uses Kotlin but does not declare its runtime for Java-only apps.
+    androidTestImplementation 'org.jetbrains.kotlin:kotlin-stdlib:1.7.22'
     def media3Version = '1.5.1'
     mobileImplementation "androidx.media3:media3-exoplayer:$media3Version"
     mobileImplementation "androidx.media3:media3-exoplayer-hls:$media3Version"
