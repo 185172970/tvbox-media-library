@@ -204,6 +204,16 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - name: Setup Go protocol tests
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: bridge/go.sum
+
+      - name: Test Android Java protocol interoperability
+        working-directory: bridge
+        run: go test ./...
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
@@ -259,10 +269,58 @@ jobs:
           path: dist-release/*
           if-no-files-found: error
 
+  test-android-19:
+    if: github.event.deleted != true
+    name: Android 4.4 runtime verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: bridge/go.sum
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Prepare device tests
+        run: |
+          npm ci
+          npm run build:web
+          cd android
+          ./gradlew --no-daemon :app:assembleTvLegacyDebug :app:assembleTvLegacyDebugAndroidTest
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run API 19 native protocol and engine tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 19
+          target: default
+          arch: x86
+          disable-animations: true
+          script: bash scripts/test-android-device.sh
+      - name: Upload device test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-api19-test-reports
+          path: android/app/build/reports/androidTests
+
   release:
     if: github.event_name != 'pull_request'
     name: Publish GitHub Release
-    needs: [build-windows, build-macos, build-web-android]
+    needs: [build-windows, build-macos, build-web-android, test-android-19]
     runs-on: ubuntu-latest
     permissions:
       contents: write

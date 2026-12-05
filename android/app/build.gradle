@@ -10,8 +10,9 @@ android {
         applicationId 'io.github.u185172970.medialibrary'
         minSdk 26
         targetSdk 36
-        versionCode 11
-        versionName '0.1.10'
+        versionCode 12
+        versionName '0.1.11'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
     buildFeatures {
@@ -62,6 +63,8 @@ android {
 }
 
 dependencies {
+    androidTestImplementation 'androidx.test:runner:1.5.2'
+    androidTestImplementation 'junit:junit:4.13.2'
     def media3Version = '1.5.1'
     mobileImplementation "androidx.media3:media3-exoplayer:$media3Version"
     mobileImplementation "androidx.media3:media3-exoplayer-hls:$media3Version"
@@ -81,6 +84,9 @@ dependencies {
 
     // ZXing 3.3.3 uses Java 7 bytecode and runs cleanly on Android 4.4 (API 19).
     tvLegacyImplementation 'com.google.zxing:core:3.3.3'
+    // Last ExoPlayer 2 release retains Android API 19 support for dynamic HLS/FLV.
+    tvLegacyImplementation 'com.google.android.exoplayer:exoplayer-core:2.19.1'
+    tvLegacyImplementation 'com.google.android.exoplayer:exoplayer-hls:2.19.1'
 }
 
 def syncWeb = tasks.register('syncWeb', Sync) {

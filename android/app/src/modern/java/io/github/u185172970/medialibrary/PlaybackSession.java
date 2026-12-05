@@ -65,6 +65,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.SSLException;
 
@@ -241,6 +245,9 @@ final class PlaybackSession extends FrameLayout {
     private final Runnable commitDigits = this::applyDigitChannel;
 
     private ExoPlayer player;
+    private final ThreadPoolExecutor dynamicResolver = new ThreadPoolExecutor(2, 2, 0, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>());
+    private Future<?> resolving;
+    private boolean released, dynamicRenewed, forceDynamicNext, reconnectOnResume;
     private AlertDialog dialog;
     private int entryIndex;
     private int lineIndex;
@@ -594,6 +601,11 @@ final class PlaybackSession extends FrameLayout {
     private boolean isPlaying() { return player != null && player.isPlaying(); }
 
     private void start(int index, int line, int resume, boolean forceHls, boolean addReferer) {
+        if (released) return;
+        if (resolving != null) { resolving.cancel(true); resolving = null; dynamicResolver.purge(); }
+        if (index != entryIndex || line != lineIndex || !forceDynamicNext) dynamicRenewed = false;
+        final boolean forceDynamic = forceDynamicNext;
+        forceDynamicNext = false;
         removeCallbacks(hide);
         remember();
         releasePlayerOnly();
@@ -642,6 +654,37 @@ final class PlaybackSession extends FrameLayout {
         Uri rawUri = entry.urls.get(lineIndex);
         ParsedSource parsed = parseUrlAndHeaders(rawUri.toString(), entry.headers, addReferer);
         bufferingSpinner.setVisibility(VISIBLE);
+
+        if (entry.live && DynamicLiveProvider.channelId(parsed.uri.toString()) != null) {
+            positionLabel.setText("正在获取直播地址…");
+            resolving = dynamicResolver.submit(() -> {
+                try {
+                    DynamicLiveProvider.Resolved result = DynamicLiveProvider.get(getContext()).resolve(parsed.uri.toString(), entry.title, forceDynamic);
+                    post(() -> {
+                        if (released || playbackSeq != mySeq) return;
+                        prepareMedia(entry, new ParsedSource(Uri.parse(result.url), parsed.userAgent, parsed.headers), mySeq, false, result.mime);
+                    });
+                } catch (Exception error) {
+                    post(() -> { if (!released && playbackSeq == mySeq) dynamicFailure(entry, error.getMessage()); });
+                }
+            });
+            return;
+        }
+        prepareMedia(entry, parsed, mySeq, forceHls, null);
+    }
+
+    private void dynamicFailure(Entry entry, String message) {
+        if (!dynamicRenewed) {
+            dynamicRenewed = true; forceDynamicNext = true;
+            start(entryIndex, lineIndex, lastPosition, false, false);
+        } else if (lineIndex + 1 < entry.urls.size()) {
+            start(entryIndex, lineIndex + 1, lastPosition, false, false);
+        } else {
+            showSoftNotice(message == null ? "动态直播暂时不可用，请重新取流或切换线路" : message);
+        }
+    }
+
+    private void prepareMedia(Entry entry, ParsedSource parsed, int mySeq, boolean forceHls, String dynamicMime) {
 
         DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                 .setUserAgent(parsed.userAgent)
@@ -713,6 +756,7 @@ final class PlaybackSession extends FrameLayout {
             public void onPlayerError(PlaybackException error) {
                 if (playbackSeq != mySeq || player != exo) return;
                 bufferingSpinner.setVisibility(GONE);
+                if (dynamicMime != null) { dynamicFailure(entry, "直播连接中断，重新取流后仍不可用，请切换线路"); return; }
 
                 // 1) 若收到 401/403 且尚未自动补齐 Referer，重试一次
                 int httpCode = extractHttpCode(error);
@@ -740,7 +784,7 @@ final class PlaybackSession extends FrameLayout {
         });
 
         MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(parsed.uri);
-        String guessedMime = forceHls ? MimeTypes.APPLICATION_M3U8 : guessMimeType(parsed.uri);
+        String guessedMime = dynamicMime != null ? dynamicMime : forceHls ? MimeTypes.APPLICATION_M3U8 : guessMimeType(parsed.uri);
         if (guessedMime != null) {
             itemBuilder.setMimeType(guessedMime);
         }
@@ -1388,6 +1432,9 @@ final class PlaybackSession extends FrameLayout {
     }
 
     void suspend() {
+        if (player == null && resolving != null) {
+            resolving.cancel(true); resolving = null; playbackSeq++; reconnectOnResume = true;
+        }
         remember();
         if (isPlaying()) player.pause();
         removeCallbacks(hide);
@@ -1396,6 +1443,10 @@ final class PlaybackSession extends FrameLayout {
     }
 
     void release() {
+        released = true;
+        playbackSeq++;
+        if (resolving != null) resolving.cancel(true);
+        dynamicResolver.shutdownNow();
         remember();
         removeCallbacks(hide);
         removeCallbacks(hideOsd);
@@ -1407,6 +1458,13 @@ final class PlaybackSession extends FrameLayout {
             dialog.dismiss();
         }
         releasePlayerOnly();
+    }
+
+    void resume() {
+        if (!released && reconnectOnResume) {
+            reconnectOnResume = false;
+            start(entryIndex, lineIndex, lastPosition, false, false);
+        }
     }
 
     // ---------- TVBox 三栏抽屉适配器 ----------

@@ -88,6 +88,9 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
     private final ThreadPoolExecutor resolver = new ThreadPoolExecutor(1, 1,
             0, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>());
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private LegacyLivePlayer dynamicPlayer;
+    private boolean dynamicRenewed;
+    private boolean reconnectOnResume;
     private Future<?> preparing;
 
     private final FrameLayout stage;
@@ -442,12 +445,18 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
     private Entry current() { return queue.get(entryIndex); }
 
     private boolean isPlaying() {
+        if (dynamicPlayer != null) return prepared && dynamicPlayer.isPlaying();
         try { return prepared && mediaPlayer != null && mediaPlayer.isPlaying(); }
         catch (IllegalStateException ignored) { return false; }
     }
 
     private void start(int index, int line, int resume) {
+        start(index, line, resume, false);
+    }
+
+    private void start(int index, int line, int resume, final boolean renew) {
         if (released) return;
+        if (!renew || index != entryIndex || line != lineIndex) dynamicRenewed = false;
         cancelPreparation();
         removeCallbacks(hidePanel);
         remember();
@@ -489,6 +498,28 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
             String cleanUrl = parsePipeHeaders(rawUrl, headers);
             if (!headers.containsKey("User-Agent") && !headers.containsKey("user-agent")) {
                 headers.put("User-Agent", SourceReader.DEFAULT_USER_AGENT);
+            }
+            if (entry.live && DynamicLiveProvider.channelId(cleanUrl) != null) {
+                try {
+                    final DynamicLiveProvider.Resolved stream = DynamicLiveProvider.get(getContext()).resolve(cleanUrl, entry.title, renew);
+                    ui.post(() -> {
+                        if (released || playSeq != mySeq || !surfaceReady) return;
+                        try {
+                        dynamicPlayer = new LegacyLivePlayer(getContext(), surfaceHolder, stream, headers, new LegacyLivePlayer.Listener() {
+                            @Override public void ready() {
+                                if (released || playSeq != mySeq) return;
+                                prepared = true; spinner.setVisibility(GONE); statusNotice.setVisibility(GONE);
+                                playPause.setEnabled(true); updateControls();
+                            }
+                            @Override public void size(int width, int height) { if (playSeq == mySeq) fitVideoAspect(width, height); }
+                            @Override public void failed() { if (!released && playSeq == mySeq) handlePlaybackFailure(entry); }
+                        });
+                        } catch (RuntimeException failure) { handlePlaybackFailure(entry); }
+                    });
+                } catch (Exception error) {
+                    ui.post(() -> { if (!released && playSeq == mySeq) handlePlaybackFailure(entry); });
+                }
+                return;
             }
             MediaPlayer candidate = null;
             try {
@@ -564,7 +595,11 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
     private void handlePlaybackFailure(Entry entry) {
         releasePlayer();
         spinner.setVisibility(GONE);
-        if (lineIndex + 1 < entry.urls.size()) {
+        String address = entry.urls.get(lineIndex).split("\\|", 2)[0];
+        if (entry.live && DynamicLiveProvider.channelId(address) != null && !dynamicRenewed) {
+            dynamicRenewed = true;
+            start(entryIndex, lineIndex, lastPosition, true);
+        } else if (lineIndex + 1 < entry.urls.size()) {
             start(entryIndex, lineIndex + 1, lastPosition);
         } else {
             showSoftNotice(entry.live
@@ -661,6 +696,7 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
 
     private void releasePlayer() {
         prepared = false;
+        if (dynamicPlayer != null) { dynamicPlayer.release(); dynamicPlayer = null; }
         if (mediaPlayer == null) return;
         MediaPlayer old = mediaPlayer;
         mediaPlayer = null;
@@ -860,6 +896,10 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
     }
 
     private void togglePlay() {
+        if (prepared && dynamicPlayer != null) {
+            if (dynamicPlayer.isPlaying()) dynamicPlayer.pause(); else dynamicPlayer.play();
+            updateControls(); refreshHide(); return;
+        }
         if (!prepared || mediaPlayer == null) return;
         if (isPlaying()) mediaPlayer.pause();
         else mediaPlayer.start();
@@ -877,6 +917,11 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
     }
 
     private void updateControls() {
+        if (prepared && dynamicPlayer != null) {
+            playPause.setText(isPlaying() ? "暂停" : "播放");
+            posView.setText("直播中 · 线路 " + (lineIndex + 1) + "/" + current().urls.size());
+            return;
+        }
         if (!prepared || mediaPlayer == null) return;
         playPause.setText(isPlaying() ? "暂停" : "播放");
         int dur = mediaPlayer.getDuration();
@@ -1003,8 +1048,13 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
     }
 
     void suspend() {
+        if (preparing != null && mediaPlayer == null && dynamicPlayer == null && !current().urls.isEmpty()
+                && DynamicLiveProvider.channelId(current().urls.get(lineIndex).split("\\|", 2)[0]) != null) {
+            cancelPreparation(); playSeq++; reconnectOnResume = true;
+        }
         remember();
-        if (isPlaying()) mediaPlayer.pause();
+        if (dynamicPlayer != null) dynamicPlayer.pause();
+        else if (isPlaying()) mediaPlayer.pause();
     }
 
     void release() {
@@ -1019,6 +1069,13 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
         resolver.shutdownNow();
         if (choiceDialog != null && choiceDialog.isShowing()) choiceDialog.dismiss();
         releasePlayer();
+    }
+
+    void resume() {
+        if (!released && reconnectOnResume) {
+            reconnectOnResume = false;
+            start(entryIndex, lineIndex, lastPosition);
+        }
     }
 
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }

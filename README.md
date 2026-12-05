@@ -9,7 +9,7 @@
 
 ---
 
-## 全平台客户端一览（v0.1.10）
+## 全平台客户端一览（v0.1.11）
 
 | 平台 / 版本 | 包名 / 形态 | 系统要求 | 核心技术 | 特点与适用场景 |
 | --- | --- | --- | --- | --- |
@@ -18,7 +18,7 @@
 | **手机网页端（PWA）** | 静态站点 `dist-web/` | iOS Safari / 现代浏览器 | HTML5 Video + hls.js | 响应式移动端/TV 布局，iOS 可「添加到主屏幕」作 Web App |
 | **Android 手机通用版** | `io.github.u185172970.medialibrary` | Android 8.0+ (API 26) | **AndroidX Media3 ExoPlayer 1.5** | 手机自适应界面，支持切换电视模式、局域网扫码推送、HTTP/HTTPS 全协议 |
 | **Android TV 专用版** | `io.github.u185172970.medialibrary.tv` | Android 8.0+ (API 26) | **AndroidX Media3 ExoPlayer 1.5** | 强制横屏 10-foot 大屏 UI、五大金刚键首页、实时时钟、扫码配源与遥控器深度适配 |
-| **Android TV 安卓 4 兼容版** | `io.github.u185172970.medialibrary.tv.legacy` | **Android 4.4+ (API 19)** | 原生 `SurfaceView + MediaPlayer`（带 UA/Referer/302 重定向预解） | **纯原生轻量界面（不依赖高版本 WebView，内存 < 25MB）**，专为老旧电视与低配盒子打造 |
+| **Android TV 安卓 4 兼容版** | `io.github.u185172970.medialibrary.tv.legacy` | **Android 4.4+ (API 19)** | 原生 `SurfaceView + MediaPlayer`，动态频道使用 ExoPlayer 2（HLS / FLV） | 不依赖高版本 WebView，支持原生动态取流、EPG 和遥控器操作，适用于老旧电视与盒子 |
 
 ---
 
@@ -45,7 +45,7 @@
 - Web、Android 手机和 Android TV 在「来源」或「扫码配源」选择「一键导入测试源」。
 - Android 4.4 兼容版在首页选择「一键导入测试源」。可用「切回我的配置」退出测试模式，原有配置会保留。
 
-[测试清单](samples/public-sources.json) 随应用打包，包含 16 个点播接口、6 个普通直播列表和 1 个桌面端动态直播入口。香港、澳门、台湾频道分别订阅 live.hacks.tools 的独立 M3U 列表，并提供 rivergod520 亚太扩展订阅。桌面端新增「动态直播·全部频道」，按服务端目录加载全部分组，通过内置 Go 桥接组件在播放前申请签名地址；cnlive / live2 的旧频道链接也会匹配当前目录。播放失败会重新取流一次，仍失败时切换备用线路。无需第三方 App、模拟器或 Root；网络需要允许向源站发送 UDP 请求。Web / Android 暂不包含此动态取流组件。首次启动保持测试源关闭，已有自定义配置会保留。更新后重新选择「一键导入测试源」可载入最新内置清单。
+[测试清单](samples/public-sources.json) 随应用打包，包含 16 个点播接口、6 个普通直播列表和 1 个桌面及安卓端动态直播入口。香港、澳门、台湾频道分别订阅 live.hacks.tools 的独立 M3U 列表，并提供 rivergod520 亚太扩展订阅。桌面与安卓端提供「动态直播·全部频道」，按服务端目录加载全部分组，桌面使用内置 Go 桥接组件、安卓使用兼容 API 19 的纯 Java 模块，在播放前申请签名地址；cnlive / live2 的旧频道链接也会匹配当前目录。播放失败会重新取流一次，仍失败时切换备用线路。无需第三方 App、模拟器或 Root；网络需要允许向源站发送 UDP 请求。Android 手机、TV 与 4.4 兼容版均支持动态取流；纯浏览器 PWA 暂不包含此组件。首次启动保持测试源关闭，已有自定义配置会保留。更新后重新选择「一键导入测试源」可载入最新内置清单。
 
 ## 开发与全平台构建
 

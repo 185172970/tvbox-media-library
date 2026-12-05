@@ -127,7 +127,7 @@
   ],
   "lives": [
     {
-      "name": "动态直播·全部频道（桌面版）",
+      "name": "动态直播·全部频道",
       "type": 0,
       "url": "https://live-provider.invalid/catalog",
       "epg": "https://epg.112114.xyz/?ch={name}&date={date}"

@@ -794,8 +794,18 @@ public class MainActivity extends Activity {
                 for (LiveDef live : requestedSources) {
                     if (requestedRevision != configRevision) return;
                     try {
-                        SourceReader.Result res = SourceReader.read(live.url, null, 10_000);
-                        List<LegacyPlaybackSession.Entry> parsed = parseLiveChannels(res.text, playlistEpgUrls);
+                        List<LegacyPlaybackSession.Entry> parsed;
+                        if (DynamicLiveProvider.isCatalog(live.url)) {
+                            parsed = new ArrayList<>();
+                            for (DynamicLiveProvider.Channel channel : DynamicLiveProvider.get(MainActivity.this).catalog()) {
+                                List<String> urls = new ArrayList<>(); urls.add(channel.url);
+                                parsed.add(new LegacyPlaybackSession.Entry("dynamic:" + channel.id, channel.name, "", channel.group,
+                                        "", "", urls, Collections.<String, String>emptyMap(), true));
+                            }
+                        } else {
+                            SourceReader.Result res = SourceReader.read(live.url, null, 10_000);
+                            parsed = parseLiveChannels(res.text, playlistEpgUrls);
+                        }
                         for (LegacyPlaybackSession.Entry ch : parsed) {
                             LegacyPlaybackSession.Entry ex = merged.get(ch.key);
                             if (ex == null) {
@@ -1056,6 +1066,12 @@ public class MainActivity extends Activity {
     protected void onPause() {
         if (playback != null) playback.suspend();
         super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (playback != null) playback.resume();
     }
 
     @Override

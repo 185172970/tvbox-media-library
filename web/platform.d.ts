@@ -18,6 +18,7 @@ export interface CrossNative {
   isTelevision(): boolean
   isTvDedicated?(): boolean
   usesNativeSourceReader?(): boolean
+  supportsDynamicLive?(): boolean
   supportsHttpSources?(): boolean
   getLanPushInfo?(): string
   play(key: string, url: string, title: string, live: boolean): void

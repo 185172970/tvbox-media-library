@@ -191,6 +191,10 @@ public class MainActivity extends Activity {
 
     private WebResourceResponse readSource(String address, int timeoutMs) {
         try {
+            if (DynamicLiveProvider.isCatalog(address)) {
+                return sourceJson(new JSONObject().put("text", DynamicLiveProvider.get(this).catalogDocument())
+                        .put("url", DynamicLiveProvider.CATALOG));
+            }
             SourceReader.Result source = SourceReader.read(address, null, timeoutMs);
             return sourceJson(new JSONObject().put("text", source.text).put("url", source.url));
         } catch (SourceReader.HttpFailure error) {
@@ -295,6 +299,8 @@ public class MainActivity extends Activity {
     }
 
     private class NativePlayer {
+        @JavascriptInterface
+        public boolean supportsDynamicLive() { return true; }
         @JavascriptInterface
         public boolean isTelevision() {
             return television;
@@ -463,6 +469,12 @@ public class MainActivity extends Activity {
     protected void onPause() {
         if (playback != null) playback.suspend();
         super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (playback != null) playback.resume();
     }
 
     @Override

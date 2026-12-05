@@ -34,6 +34,14 @@ final class SourceReader {
     private static final int MAX_BYTES = 12 * 1024 * 1024;
     private static final int MAX_REDIRECTS = 6;
     private static final Pattern CHARSET = Pattern.compile("(?i)(?:^|;)\\s*charset\\s*=\\s*\"?([^;\\s\"]+)");
+    private static boolean legacyTlsEnabled;
+
+    static synchronized void enableLegacyTls() {
+        if (Build.VERSION.SDK_INT < 20 && !legacyTlsEnabled) {
+            HttpsURLConnection.setDefaultSSLSocketFactory(new Tls12SocketFactory(HttpsURLConnection.getDefaultSSLSocketFactory()));
+            legacyTlsEnabled = true;
+        }
+    }
 
     static final class Result {
         final String text;

@@ -20,7 +20,8 @@ import {
   toServerAreaParam
 } from '../src/shared/filterMeta'
 import { parseLivePlaylist, splitPlaylistUrls } from '../src/shared/livePlaylist'
-import { isDynamicLiveCatalog } from '../src/shared/dynamicLive'
+import { DYNAMIC_LIVE_CATALOG_URL, dynamicChannelId, isDynamicLiveCatalog, matchDynamicLiveChannel, parseDynamicLiveCatalog } from '../src/shared/dynamicLive'
+import type { RawChannel } from '../src/shared/livePlaylist'
 import { parseLooseJson } from '../src/shared/looseJson'
 import { parseLines } from '../src/shared/playLines'
 import type {
@@ -632,7 +633,9 @@ export async function mediaDetails(site: Site, item: Media, signal?: AbortSignal
 }
 
 export async function loadChannels(sources: Source[], signal?: AbortSignal) {
-  const feeds = sources.flatMap((source) => source.playlists).filter((feed) => !isDynamicLiveCatalog(feed.url))
+  const dynamicSupported = typeof window !== 'undefined' && window.TVBoxNative?.supportsDynamicLive?.() === true
+  const feeds = sources.flatMap((source) => source.playlists).filter((feed) => dynamicSupported || !isDynamicLiveCatalog(feed.url))
+  let dynamicCatalog: RawChannel[] | undefined
   const epgSet = new Set<string>()
   for (const source of sources) {
     for (const u of source.epgUrls ?? []) if (u.trim()) epgSet.add(u.trim())
@@ -640,13 +643,16 @@ export async function loadChannels(sources: Source[], signal?: AbortSignal) {
   }
   const results = await Promise.allSettled(
     feeds.map(async ({ name, url }) => {
-      const document = await readSource(url, signal)
-      const parsed = parseChannelsWithEpg(document.text, document.url, name)
+      const dynamic = isDynamicLiveCatalog(url)
+      const document = await readSource(url, signal, dynamic ? 25000 : 12000)
+      const parsed = dynamic ? { channels: parseDynamicLiveCatalog(JSON.parse(document.text)), epgUrls: [] as string[] }
+        : parseChannelsWithEpg(document.text, document.url, name)
+      if (dynamic) dynamicCatalog = parsed.channels
       if (!parsed.channels.length) throw new Error(`「${name}」没有可用线路。`)
       return parsed
     })
   )
-  const channels = [...sources.flatMap((source) => source.channels)]
+  const channels = sources.flatMap((source) => source.channels.map((channel) => ({ ...channel })))
   const errors: string[] = []
   results.forEach((result, index) => {
     if (result.status === 'fulfilled') {
@@ -656,6 +662,21 @@ export async function loadChannels(sources: Source[], signal?: AbortSignal) {
       errors.push(`${feeds[index].name}：${result.reason instanceof Error ? result.reason.message : '读取失败。'}`)
     }
   })
+  if (dynamicSupported && channels.some((channel) => dynamicChannelId(channel.url))) {
+    try {
+      if (!dynamicCatalog) {
+        const document = await readSource(DYNAMIC_LIVE_CATALOG_URL, signal, 25000)
+        dynamicCatalog = parseDynamicLiveCatalog(JSON.parse(document.text))
+      }
+      for (const channel of channels) {
+        const matched = matchDynamicLiveChannel(channel.url, channel.name, dynamicCatalog)
+        if (matched) channel.url = matched.url
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error
+      // Keep ordinary subscriptions available while a dynamic directory is offline.
+    }
+  }
   return {
     channels: [
       ...new Map(channels.map((channel) => [JSON.stringify([channel.group, channel.name, channel.url]), channel])).values()

@@ -132,3 +132,35 @@ test('无扩展名的直播地址按响应字节识别 HLS 和 FLV，拒绝 HTML
     await flushStore()
   } finally { globalThis.window = previous; await server.close() }
 })
+
+test('Android 原生能力启用动态目录，普通浏览器跳过，并保留原订阅地址', async () => {
+  const server = await createServer({ configFile: fromRoot('vite.web.config.ts'),
+    optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, ws: false }, appType: 'custom' })
+  const previousWindow = globalThis.window, previousFetch = globalThis.fetch
+  let requests = 0
+  globalThis.window = { TVBoxNative: { usesNativeSourceReader: () => true, supportsDynamicLive: () => true }, setTimeout, clearTimeout }
+  globalThis.fetch = async (address) => {
+    requests++
+    assert.match(address, /^\/api\/source\?/)
+    return new Response(JSON.stringify({ text: JSON.stringify(catalog), url: 'https://live-provider.invalid/catalog' }),
+      { headers: { 'Content-Type': 'application/json' } })
+  }
+  const original = 'http://4gtv.cnlive.club/channel/n5ca63a3a/index.m3u8?q=old'
+  const source = { playlists: [{ name: '动态直播', url: 'https://live-provider.invalid/catalog' }],
+    channels: [{ name: '東森新聞', group: '原订阅', url: original }] }
+  try {
+    const { loadChannels } = await server.ssrLoadModule(fromRoot('web/media.ts'))
+    const result = await loadChannels([source])
+    assert.equal(result.errors.length, 0)
+    assert.equal(result.channels.length, 7)
+    assert.ok(result.channels.every((channel) => channel.url.startsWith('https://live-provider.invalid/play?')))
+    assert.equal(source.channels[0].url, original)
+    assert.equal(requests, 1)
+    globalThis.window.TVBoxNative = undefined
+    const browser = await loadChannels([{ ...source, channels: [] }])
+    assert.equal(browser.channels.length, 0)
+    assert.equal(requests, 1)
+  } finally {
+    globalThis.window = previousWindow; globalThis.fetch = previousFetch; await server.close()
+  }
+})
