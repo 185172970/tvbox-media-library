@@ -315,7 +315,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: android-api19-test-reports
-          path: android/app/build/reports/androidTests
+          path: |
+            android/app/build/reports/androidTests
+            android/app/build/reports/device-diagnostics
+            android/app/build/outputs/androidTest-results
 
   release:
     if: github.event_name != 'pull_request'
