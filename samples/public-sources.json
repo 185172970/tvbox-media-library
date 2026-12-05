@@ -127,21 +127,33 @@
   ],
   "lives": [
     {
-      "name": "国内维护·vbskycn IPv4（m3u）",
+      "name": "港澳台·香港频道（m3u）",
       "type": 0,
-      "url": "https://cdn.jsdelivr.net/gh/vbskycn/iptv@master/tv/iptv4.m3u",
+      "url": "https://live.hacks.tools/tv/ipv4/categories/hong_kong.m3u",
+      "epg": "https://epg.pw/xmltv/epg_lite.xml"
+    },
+    {
+      "name": "港澳台·澳门频道（m3u）",
+      "type": 0,
+      "url": "https://live.hacks.tools/tv/ipv4/categories/macau.m3u",
+      "epg": "https://epg.pw/xmltv/epg_lite.xml"
+    },
+    {
+      "name": "港澳台·台湾频道（m3u）",
+      "type": 0,
+      "url": "https://live.hacks.tools/tv/ipv4/categories/taiwan.m3u",
+      "epg": "https://epg.pw/xmltv/epg_lite.xml"
+    },
+    {
+      "name": "港澳台·亚太扩展（m3u）",
+      "type": 0,
+      "url": "https://raw.githubusercontent.com/rivergod520/iptv2/main/from-the-web/from-the-web.m3u",
       "epg": "https://epg.112114.xyz/?ch={name}&date={date}"
     },
     {
-      "name": "国内维护·myIPTV 精选（m3u）",
+      "name": "多地区·zyq1120 备用（含台湾）",
       "type": 0,
-      "url": "https://cdn.jsdelivr.net/gh/suxuang/myIPTV@main/ipv4.m3u",
-      "epg": "http://epg.51zmt.top:8000/e.xml"
-    },
-    {
-      "name": "国内维护·Guovin 广东优化（m3u）",
-      "type": 0,
-      "url": "https://cdn.jsdelivr.net/gh/Guovin/iptv-api@gd/output/result.m3u",
+      "url": "https://raw.githubusercontent.com/zyq1120/iptv-playlist/main/iptv-ffprobe-only.m3u",
       "epg": "https://epg.112114.xyz/?ch={name}&date={date}"
     },
     {
