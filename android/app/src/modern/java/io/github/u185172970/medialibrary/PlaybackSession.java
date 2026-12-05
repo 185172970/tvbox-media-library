@@ -31,10 +31,15 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.database.StandaloneDatabaseProvider;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.datasource.cache.CacheDataSource;
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
+import androidx.media3.datasource.cache.SimpleCache;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.AspectRatioFrameLayout;
@@ -44,6 +49,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.File;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.URLDecoder;
@@ -645,10 +651,21 @@ final class PlaybackSession extends FrameLayout {
         if (!parsed.headers.isEmpty()) {
             httpFactory.setDefaultRequestProperties(parsed.headers);
         }
-        DataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(getContext(), httpFactory);
+        DataSource.Factory upstreamFactory = new DefaultDataSource.Factory(getContext(), httpFactory);
+        DataSource.Factory dataSourceFactory = upstreamFactory;
+        if (!entry.live) {
+            SimpleCache cache = getOrCreateMediaCache(getContext());
+            if (cache != null) {
+                dataSourceFactory = new CacheDataSource.Factory()
+                        .setCache(cache)
+                        .setUpstreamDataSourceFactory(upstreamFactory)
+                        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
+            }
+        }
         DefaultMediaSourceFactory mediaSourceFactory = new DefaultMediaSourceFactory(dataSourceFactory);
 
         ExoPlayer exo = new ExoPlayer.Builder(getContext())
+                .setLoadControl(buildLoadControl(entry.live))
                 .setMediaSourceFactory(mediaSourceFactory)
                 .build();
         player = exo;
@@ -832,6 +849,41 @@ final class PlaybackSession extends FrameLayout {
             cause = cause.getCause();
         }
         return -1;
+    }
+
+    private static final long VOD_DISK_CACHE_BYTES = 256L * 1024L * 1024L;
+    private static final int VOD_TARGET_BUFFER_BYTES = 96 * 1024 * 1024;
+    private static SimpleCache sharedMediaCache;
+
+    private static synchronized SimpleCache getOrCreateMediaCache(Context context) {
+        if (sharedMediaCache != null) return sharedMediaCache;
+        try {
+            Context app = context.getApplicationContext();
+            File dir = new File(app.getCacheDir(), "media_cache");
+            sharedMediaCache = new SimpleCache(
+                    dir,
+                    new LeastRecentlyUsedCacheEvictor(VOD_DISK_CACHE_BYTES),
+                    new StandaloneDatabaseProvider(app)
+            );
+            return sharedMediaCache;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static DefaultLoadControl buildLoadControl(boolean live) {
+        if (live) {
+            return new DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(15_000, 45_000, 2_500, 5_000)
+                    .setBackBuffer(5_000, false)
+                    .build();
+        }
+        return new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(60_000, 180_000, 2_000, 4_500)
+                .setTargetBufferBytes(VOD_TARGET_BUFFER_BYTES)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .setBackBuffer(30_000, true)
+                .build();
     }
 
     private void releasePlayerOnly() {
@@ -1136,11 +1188,15 @@ final class PlaybackSession extends FrameLayout {
         if (current().live) {
             positionLabel.setText(isPlaying() ? "直播中 · 线路 " + (lineIndex + 1) + "/" + current().urls.size() : "直播已暂停");
         } else if (dur > 0) {
+            int buffered = (int) Math.max(pos, Math.min(dur, player.getBufferedPosition()));
             timeline.setEnabled(true);
             timeline.setMax(dur);
             timeline.setKeyProgressIncrement(10_000);
             timeline.setProgress(pos);
-            positionLabel.setText(time(pos) + " / " + time(dur));
+            timeline.setSecondaryProgress(buffered);
+            int aheadSec = Math.max(0, (buffered - pos) / 1000);
+            String bufInfo = aheadSec > 0 ? " · 已缓冲 " + aheadSec + "s" : "";
+            positionLabel.setText(time(pos) + " / " + time(dur) + bufInfo);
         } else {
             positionLabel.setText(time(pos));
         }

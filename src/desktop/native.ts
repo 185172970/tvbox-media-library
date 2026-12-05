@@ -182,6 +182,28 @@ export async function nativeSetHeaderRules(rules: HeaderRule[]): Promise<void> {
   await invoke<void>('native_set_header_rules', { rules }).catch(() => undefined)
 }
 
+export interface NativePrefetchConfig {
+  ahead: number
+  concurrency: number
+  maxCacheBytes: number
+}
+
+export async function nativeSetPrefetchConfig(config: NativePrefetchConfig): Promise<void> {
+  if (!isTauriRuntime()) return
+  await invoke<void>('native_set_prefetch_config', { config }).catch(() => undefined)
+}
+
+export async function nativeProxyPrefetch(url: string, referer?: string): Promise<void> {
+  const raw = (url ?? '').trim()
+  if (!isTauriRuntime() || !/^https?:\/\//i.test(raw)) return
+  await invoke<void>('native_proxy_prefetch', { url: raw, referer }).catch(() => undefined)
+}
+
+export async function nativeProxyCancelPrefetch(): Promise<void> {
+  if (!isTauriRuntime()) return
+  await invoke<void>('native_proxy_cancel_prefetch').catch(() => undefined)
+}
+
 export async function nativeAppInfo(): Promise<AppInfo> {
   if (isTauriRuntime()) {
     return invoke<AppInfo>('native_app_info')

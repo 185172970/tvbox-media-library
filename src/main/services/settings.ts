@@ -26,6 +26,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   skipOutro: 0,
   playerVolume: 0.8,
   playerRate: 1,
+  preloadMode: 'balanced',
   searchHistory: []
 }
 

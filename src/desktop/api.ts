@@ -72,12 +72,14 @@ import {
   updateSource
 } from '@services/sources'
 import { flushStore } from '@services/store'
+import { resolvePreloadProfile } from '@shared/preload'
 import {
   initNativeProxy,
   isTauriRuntime,
   nativeAppInfo,
   nativeOpenExternal,
   nativePickFile,
+  nativeSetPrefetchConfig,
   nativeWindowGetTop,
   nativeWindowSetTop,
   prepareDesktopClose
@@ -95,6 +97,15 @@ function emitSearchProgress(progress: SearchProgress): void {
   }
 }
 
+async function syncPrefetchConfig(mode?: AppSettings['preloadMode']): Promise<void> {
+  const profile = resolvePreloadProfile(mode)
+  await nativeSetPrefetchConfig({
+    ahead: profile.proxyPrefetchAhead,
+    concurrency: profile.proxyPrefetchConcurrency,
+    maxCacheBytes: profile.proxyCacheBytes
+  })
+}
+
 let bootPromise: Promise<void> | null = null
 
 function ensureBooted(): Promise<void> {
@@ -102,6 +113,8 @@ function ensureBooted(): Promise<void> {
     bootPromise = (async () => {
       await initNativeProxy()
       await hydrate()
+      const settings = await getSettings()
+      await syncPrefetchConfig(settings.preloadMode)
     })()
   }
   return bootPromise
@@ -131,7 +144,11 @@ export const desktopApi = {
     },
     set: async (patch: SettingsPatch): Promise<AppSettings> => {
       await ensureBooted()
-      return saveSettings(patch)
+      const next = await saveSettings(patch)
+      if (patch.preloadMode !== undefined) {
+        await syncPrefetchConfig(next.preloadMode)
+      }
+      return next
     }
   },
 

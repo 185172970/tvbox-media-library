@@ -146,3 +146,40 @@ test('桌面文件和外部播放 IPC 拒绝时保留错误消息', async () => 
     await server.close()
   }
 })
+
+test('点播预加载策略归一化与当前缓冲时长计算准确', async () => {
+  const server = await makeServer()
+  try {
+    const {
+      normalizePreloadMode,
+      resolvePreloadProfile,
+      getBufferedAheadSeconds
+    } = await server.ssrLoadModule(fromRoot('src/shared/preload.ts'))
+
+    assert.equal(normalizePreloadMode(undefined), 'balanced')
+    assert.equal(normalizePreloadMode('unknown'), 'balanced')
+    assert.equal(normalizePreloadMode('aggressive'), 'aggressive')
+
+    const std = resolvePreloadProfile('standard')
+    const bal = resolvePreloadProfile('balanced')
+    const agg = resolvePreloadProfile('aggressive')
+    assert.ok(std.hlsMaxBufferLength < bal.hlsMaxBufferLength && bal.hlsMaxBufferLength < agg.hlsMaxBufferLength)
+    assert.ok(std.proxyPrefetchAhead < bal.proxyPrefetchAhead && bal.proxyPrefetchAhead < agg.proxyPrefetchAhead)
+    assert.ok(std.proxyCacheBytes < bal.proxyCacheBytes && bal.proxyCacheBytes < agg.proxyCacheBytes)
+
+    const mockVideo = {
+      currentTime: 42.5,
+      buffered: {
+        length: 2,
+        start: (i) => (i === 0 ? 0 : 30),
+        end: (i) => (i === 0 ? 20 : 120.5)
+      }
+    }
+    assert.equal(getBufferedAheadSeconds(mockVideo), 78)
+    assert.equal(getBufferedAheadSeconds({ currentTime: 25, buffered: mockVideo.buffered }), 0)
+    assert.equal(getBufferedAheadSeconds(null), 0)
+  } finally {
+    await server.close()
+  }
+})
+

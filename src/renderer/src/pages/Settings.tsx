@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { NavLink } from 'react-router-dom'
 import { TEST_SOURCE_NOTICE } from '@shared/testSource'
-import type { AppSettings, ConfigSource, ParseInfo, ParseTestResult, PlayerInfo } from '@shared/types'
+import { PRELOAD_MODE_LIST, normalizePreloadMode, resolvePreloadProfile } from '@shared/preload'
+import type {
+  AppSettings,
+  ConfigSource,
+  ParseInfo,
+  ParseTestResult,
+  PlayerInfo,
+  PreloadMode
+} from '@shared/types'
 import { useApp } from '@/store/useApp'
 import { Switch } from '@/components/Switch'
 import { Icon } from '@/components/icons'
@@ -781,6 +789,23 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
               </span>
             </div>
             <div className="field-hint">采集站常把「XX解说」「一口气看完」和正片放一起，默认挡掉</div>
+          </div>
+          <div className="field" style={{ flex: '1 1 260px' }}>
+            <label>点播预加载策略</label>
+            <select
+              className="select"
+              value={normalizePreloadMode(draft.preloadMode)}
+              onChange={(e) => patchDraft({ preloadMode: e.target.value as PreloadMode })}
+            >
+              {PRELOAD_MODE_LIST.map((item) => (
+                <option key={item.mode} value={item.mode}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+            <div className="field-hint">
+              {resolvePreloadProfile(draft.preloadMode).description}
+            </div>
           </div>
         </div>
 

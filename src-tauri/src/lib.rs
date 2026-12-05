@@ -20,8 +20,8 @@ use crate::players::{
     detect_players, open_in_player, OpenPlayerRequest, OpenPlayerResult, PlayerInfo,
 };
 use crate::proxy::{
-    new_signing_key, read_limited, sign_media_link, start_proxy_server, HeaderRule, SigningKey,
-    DEFAULT_UA,
+    new_signing_key, prefetch_media_url, read_limited, sign_media_link, start_proxy_server,
+    HeaderRule, PrefetchConfig, PrefetchManager, SigningKey, DEFAULT_UA,
 };
 
 const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
@@ -34,6 +34,8 @@ struct AppState {
     allowed_configs: Arc<Mutex<HashSet<PathBuf>>>,
     proxy_port: u16,
     proxy_key: SigningKey,
+    proxy_client: Option<reqwest::Client>,
+    proxy_prefetch: Arc<PrefetchManager>,
     header_rules: Arc<RwLock<Vec<HeaderRule>>>,
 }
 
@@ -321,6 +323,28 @@ fn native_set_header_rules(state: State<'_, AppState>, rules: Vec<HeaderRule>) {
 }
 
 #[tauri::command]
+fn native_set_prefetch_config(state: State<'_, AppState>, config: PrefetchConfig) {
+    state.proxy_prefetch.update_config(config);
+}
+
+#[tauri::command]
+fn native_proxy_prefetch(state: State<'_, AppState>, url: String, referer: Option<String>) {
+    let Some(client) = state.proxy_client.clone() else {
+        return;
+    };
+    let rules = Arc::clone(&state.header_rules);
+    let prefetch = Arc::clone(&state.proxy_prefetch);
+    tauri::async_runtime::spawn(async move {
+        prefetch_media_url(client, rules, prefetch, url, referer).await;
+    });
+}
+
+#[tauri::command]
+fn native_proxy_cancel_prefetch(state: State<'_, AppState>) {
+    state.proxy_prefetch.cancel_all();
+}
+
+#[tauri::command]
 fn native_app_info(app: AppHandle, state: State<'_, AppState>) -> AppInfo {
     AppInfo {
         version: app.package_info().version.to_string(),
@@ -416,11 +440,15 @@ pub fn run() {
             let header_rules = Arc::new(RwLock::new(Vec::<HeaderRule>::new()));
 
             let proxy_key = new_signing_key()?;
-            let proxy_port = tauri::async_runtime::block_on(start_proxy_server(
+            let proxy_handle = tauri::async_runtime::block_on(start_proxy_server(
                 proxy_key.clone(),
                 header_rules.clone(),
             ))
-            .unwrap_or(0);
+            .ok();
+            let (proxy_port, proxy_client, proxy_prefetch) = match proxy_handle {
+                Some(handle) => (handle.port, Some(handle.client), handle.prefetch),
+                None => (0, None, Arc::new(PrefetchManager::new(PrefetchConfig::default()))),
+            };
 
             app.manage(AppState {
                 data_dir,
@@ -429,6 +457,8 @@ pub fn run() {
                 allowed_configs: Arc::new(Mutex::new(allowed_configs)),
                 proxy_port,
                 proxy_key,
+                proxy_client,
+                proxy_prefetch,
                 header_rules,
             });
             Ok(())
@@ -441,6 +471,9 @@ pub fn run() {
             native_proxy_info,
             native_proxy_link,
             native_set_header_rules,
+            native_set_prefetch_config,
+            native_proxy_prefetch,
+            native_proxy_cancel_prefetch,
             native_app_info,
             native_open_external,
             native_window_get_top,

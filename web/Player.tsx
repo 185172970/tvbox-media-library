@@ -1,8 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { findCurrentProgram } from '../src/shared/epg'
 import type { EpgProgram } from '../src/shared/epg'
+import {
+  getBufferedAheadSeconds,
+  normalizePreloadMode,
+  resolvePreloadProfile
+} from '../src/shared/preload'
+import type { PreloadMode } from '../src/shared/types'
 import { loadChannelEpg } from './media'
 import type { ActiveMedia } from './media'
+
+const PRELOAD_STORAGE_KEY = 'tvbox:preloadMode'
+const PRELOAD_MODES: PreloadMode[] = ['standard', 'balanced', 'aggressive']
+
+function readStoredPreloadMode(): PreloadMode {
+  try {
+    return normalizePreloadMode(localStorage.getItem(PRELOAD_STORAGE_KEY))
+  } catch {
+    return 'balanced'
+  }
+}
 
 function playbackKey(media: ActiveMedia) {
   return `tvbox:position:${media.key}`
@@ -42,6 +59,9 @@ export function Player({
   const [lineIndex, setLineIndex] = useState(0)
   const [speed, setSpeed] = useState(1)
   const speedRef = useRef(1)
+  const [preloadMode, setPreloadMode] = useState<PreloadMode>(() => readStoredPreloadMode())
+  const preloadModeRef = useRef<PreloadMode>(preloadMode)
+  const [bufferedAheadSec, setBufferedAheadSec] = useState(0)
   const [error, setError] = useState('')
   const [paused, setPaused] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -54,6 +74,7 @@ export function Player({
   const [previewEpg, setPreviewEpg] = useState<EpgProgram[]>([])
 
   const videoRef = useRef<HTMLVideoElement>(null)
+  const hlsRef = useRef<import('hls.js').default | null>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
   const osdTimerRef = useRef<number | null>(null)
   const digitTimerRef = useRef<number | null>(null)
@@ -161,7 +182,11 @@ export function Player({
     let active = true
     let cleanupHls: (() => void) | undefined
     let networkRetries = 0
+    let recoverTimer: number | undefined
+    let lastBufferedWhole = -1
+    let nextWarmedUp = false
     setError('')
+    setBufferedAheadSec(0)
     const saved = position(current)
     const isHls = /\.m3u8(?:$|[?#])|type=m3u8/i.test(activeUrl)
 
@@ -182,19 +207,64 @@ export function Player({
             setError('当前设备的浏览器无法播放 HLS。')
             return
           }
-          const hls = new Hls({
-            enableWorker: true,
-            lowLatencyMode: Boolean(current.live)
+          const profile = resolvePreloadProfile(preloadModeRef.current)
+          const hls = new Hls(
+            current.live
+              ? {
+                  enableWorker: true,
+                  lowLatencyMode: false,
+                  maxBufferLength: 20,
+                  maxMaxBufferLength: 40,
+                  backBufferLength: 10,
+                  liveSyncDurationCount: 4,
+                  liveMaxLatencyDurationCount: 10,
+                  maxBufferHole: 0.8,
+                  nudgeOffset: 0.2,
+                  nudgeMaxRetry: 5,
+                  manifestLoadingTimeOut: 15000,
+                  manifestLoadingMaxRetry: 3,
+                  fragLoadingTimeOut: 15000,
+                  fragLoadingMaxRetry: 4
+                }
+              : {
+                  enableWorker: true,
+                  lowLatencyMode: false,
+                  startFragPrefetch: true,
+                  maxBufferLength: profile.hlsMaxBufferLength,
+                  maxMaxBufferLength: profile.hlsMaxMaxBufferLength,
+                  maxBufferSize: profile.hlsMaxBufferSize,
+                  backBufferLength: profile.hlsBackBufferLength,
+                  maxBufferHole: 0.8,
+                  nudgeOffset: 0.2,
+                  nudgeMaxRetry: 5,
+                  abrEwmaDefaultEstimate: 5_000_000,
+                  manifestLoadingTimeOut: 15000,
+                  manifestLoadingMaxRetry: 4,
+                  levelLoadingTimeOut: 15000,
+                  levelLoadingMaxRetry: 4,
+                  fragLoadingTimeOut: 20000,
+                  fragLoadingMaxRetry: 6,
+                  fragLoadingRetryDelay: 800
+                }
+          )
+          hlsRef.current = hls
+          cleanupHls = () => {
+            window.clearTimeout(recoverTimer)
+            if (hlsRef.current === hls) hlsRef.current = null
+            hls.destroy()
+          }
+          hls.on(Hls.Events.FRAG_LOADED, () => {
+            networkRetries = 0
           })
-          cleanupHls = () => hls.destroy()
           hls.on(Hls.Events.ERROR, (_event, data) => {
             if (!data.fatal) return
-            if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 1) {
+            if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 3) {
               networkRetries++
-              hls.startLoad()
+              window.clearTimeout(recoverTimer)
+              recoverTimer = window.setTimeout(() => hls.startLoad(), 400 * networkRetries)
               return
             }
-            if (data.type === Hls.ErrorTypes.MEDIA_ERROR && networkRetries < 2) {
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR && networkRetries < 3) {
               networkRetries++
               hls.recoverMediaError()
               return
@@ -223,6 +293,29 @@ export function Player({
       onRecord?.(current)
     }
 
+    function refreshBuffered() {
+      if (!active || !video || current.live) return
+      const sec = Math.floor(getBufferedAheadSeconds(video))
+      if (sec !== lastBufferedWhole) {
+        lastBufferedWhole = sec
+        setBufferedAheadSec(sec)
+      }
+    }
+
+    function maybeWarmupNext() {
+      if (nextWarmedUp || current.live || !video || index + 1 >= list.length) return
+      if (!Number.isFinite(video.duration) || video.duration <= 60) return
+      const remaining = video.duration - video.currentTime
+      const warmupLead = resolvePreloadProfile(preloadModeRef.current).nextEpisodeWarmupSec
+      if (remaining > warmupLead) return
+      nextWarmedUp = true
+      const nextItem = list[index + 1]
+      const nextUrl = (nextItem?.url ?? '').split('|')[0]
+      if (nextUrl && /^https?:\/\//i.test(nextUrl) && /\.m3u8(?:$|[?#])|type=m3u8/i.test(nextUrl)) {
+        void fetch(nextUrl, { mode: 'no-cors' }).catch(() => undefined)
+      }
+    }
+
     let lastSave = saved
     function record(force = false) {
       if (!video || current.live || !Number.isFinite(video.duration) || !Number.isFinite(video.currentTime)) return
@@ -235,7 +328,12 @@ export function Player({
       }
     }
 
-    const onTime = () => record()
+    const onTime = () => {
+      record()
+      refreshBuffered()
+      maybeWarmupNext()
+    }
+    const onProgress = () => refreshBuffered()
     const onPause = () => {
       setPaused(true)
       record(true)
@@ -250,15 +348,18 @@ export function Player({
 
     video.addEventListener('loadedmetadata', restore, { once: true })
     video.addEventListener('timeupdate', onTime)
+    video.addEventListener('progress', onProgress)
     video.addEventListener('pause', onPause)
     video.addEventListener('ended', onEnded)
     video.addEventListener('play', onPlay)
     video.addEventListener('error', onError)
     return () => {
       active = false
+      window.clearTimeout(recoverTimer)
       record(true)
       video.removeEventListener('loadedmetadata', restore)
       video.removeEventListener('timeupdate', onTime)
+      video.removeEventListener('progress', onProgress)
       video.removeEventListener('pause', onPause)
       video.removeEventListener('ended', onEnded)
       video.removeEventListener('play', onPlay)
@@ -361,7 +462,13 @@ export function Player({
           if (drawerOpen) setDrawerOpen(false)
           else if (current.live) flashOsd()
         }}>
-          <video ref={videoRef} aria-label={current.title} controls={!tv && !current.live} playsInline preload="metadata" />
+          <video
+            ref={videoRef}
+            aria-label={current.title}
+            controls={!tv && !current.live}
+            playsInline
+            preload={current.live ? 'metadata' : 'auto'}
+          />
 
           {digits && <div className="digit-badge" aria-live="polite">{digits}</div>}
 
@@ -375,7 +482,8 @@ export function Player({
               <small>
                 {[
                   current.group || current.subtitle,
-                  allUrls.length > 1 ? `线路 ${lineIndex + 1}/${allUrls.length}` : ''
+                  allUrls.length > 1 ? `线路 ${lineIndex + 1}/${allUrls.length}` : '',
+                  !current.live && bufferedAheadSec > 0 ? `已缓冲 ${bufferedAheadSec}s` : ''
                 ].filter(Boolean).join(' · ')}
               </small>
             </div>
@@ -396,6 +504,33 @@ export function Player({
               {allUrls.length > 1 && (
                 <button type="button" onClick={(e) => { e.stopPropagation(); switchLine(1) }}>
                   切线路 ({lineIndex + 1}/{allUrls.length})
+                </button>
+              )}
+              {!current.live && (
+                <button
+                  type="button"
+                  title={resolvePreloadProfile(preloadMode).description}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    const next = PRELOAD_MODES[(PRELOAD_MODES.indexOf(preloadMode) + 1) % PRELOAD_MODES.length]
+                    preloadModeRef.current = next
+                    setPreloadMode(next)
+                    try {
+                      localStorage.setItem(PRELOAD_STORAGE_KEY, next)
+                    } catch {
+                      // ignore
+                    }
+                    const hls = hlsRef.current
+                    if (hls) {
+                      const profile = resolvePreloadProfile(next)
+                      hls.config.maxBufferLength = profile.hlsMaxBufferLength
+                      hls.config.maxMaxBufferLength = profile.hlsMaxMaxBufferLength
+                      hls.config.maxBufferSize = profile.hlsMaxBufferSize
+                      hls.config.backBufferLength = profile.hlsBackBufferLength
+                    }
+                  }}
+                >
+                  预加载:{resolvePreloadProfile(preloadMode).shortLabel}
                 </button>
               )}
               {!current.live && (

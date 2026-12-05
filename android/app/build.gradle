@@ -10,8 +10,8 @@ android {
         applicationId 'io.github.u185172970.medialibrary'
         minSdk 26
         targetSdk 36
-        versionCode 7
-        versionName '0.1.6'
+        versionCode 8
+        versionName '0.1.7'
     }
 
     buildFeatures {
@@ -67,6 +67,7 @@ dependencies {
     mobileImplementation "androidx.media3:media3-exoplayer-hls:$media3Version"
     mobileImplementation "androidx.media3:media3-exoplayer-dash:$media3Version"
     mobileImplementation "androidx.media3:media3-exoplayer-rtsp:$media3Version"
+    mobileImplementation "androidx.media3:media3-database:$media3Version"
     mobileImplementation "androidx.media3:media3-ui:$media3Version"
     mobileImplementation 'com.google.zxing:core:3.5.3'
 
@@ -74,6 +75,7 @@ dependencies {
     tvImplementation "androidx.media3:media3-exoplayer-hls:$media3Version"
     tvImplementation "androidx.media3:media3-exoplayer-dash:$media3Version"
     tvImplementation "androidx.media3:media3-exoplayer-rtsp:$media3Version"
+    tvImplementation "androidx.media3:media3-database:$media3Version"
     tvImplementation "androidx.media3:media3-ui:$media3Version"
     tvImplementation 'com.google.zxing:core:3.5.3'
 

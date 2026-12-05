@@ -1,4 +1,4 @@
-import { onDesktopClose } from '@desktop/native'
+import { nativeProxyCancelPrefetch, nativeProxyPrefetch, onDesktopClose } from '@desktop/native'
 import Artplayer from 'artplayer'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -7,10 +7,16 @@ import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/icons'
 import { detailKey, findSourceGroup, useApp } from '@/store/useApp'
 import type { ActivePlaySession } from '@/store/useApp'
-import { createArt, prepareArtOptions } from '@/utils/artplayer'
+import { applyArtPreloadMode, createArt, prepareArtOptions } from '@/utils/artplayer'
 import { isDirectMedia, pickPlayableLine } from '@/utils/media'
 import { formatBitrate, formatFileSize, qualityLabelFromSize, srtToVtt } from '@shared/mediaMeta'
-import type { MediaProbeInfo } from '@shared/types'
+import {
+  PRELOAD_MODE_LIST,
+  getBufferedAheadSeconds,
+  normalizePreloadMode,
+  resolvePreloadProfile
+} from '@shared/preload'
+import type { MediaProbeInfo, PreloadMode } from '@shared/types'
 
 const SKIP_CHOICES = [0, 30, 60, 90, 120, 150]
 
@@ -45,6 +51,7 @@ export function Player({
   const autoSwitchSource = settings?.autoSwitchSource ?? true
   const skipIntro = settings?.skipIntro ?? 0
   const skipOutro = settings?.skipOutro ?? 0
+  const preloadMode = normalizePreloadMode(settings?.preloadMode)
 
   const containerRef = useRef<HTMLDivElement>(null)
   const artRef = useRef<Artplayer | null>(null)
@@ -56,7 +63,12 @@ export function Player({
   const failedSourcesRef = useRef<Set<string>>(new Set())
   const autoSwitchCountRef = useRef(0)
   /** 播放器重建 effect 只依赖 url，会闭包捕获旧值；这些会变又不该重建播放器的量走 ref 取最新 */
-  const playCtxRef = useRef<{ tryAutoSwitch: (reason: string) => boolean; skipIntro: number; skipOutro: number }>(null!)
+  const playCtxRef = useRef<{
+    tryAutoSwitch: (reason: string) => boolean
+    skipIntro: number
+    skipOutro: number
+    preloadMode: PreloadMode
+  }>(null!)
 
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -70,6 +82,8 @@ export function Player({
   /** 当前播放集的清晰度与文件大小信息（命中详情页缓存或实时探测 + video 元数据校对） */
   const [mediaInfo, setMediaInfo] = useState<MediaProbeInfo | null>(null)
   const [decodedSize, setDecodedSize] = useState<{ w: number; h: number } | null>(null)
+  /** 当前播放位置前方已缓冲秒数 */
+  const [bufferedAheadSec, setBufferedAheadSec] = useState(0)
 
   const detail = details[detailKey(siteKey, vodId)]
   const site = sites.find((s) => s.key === siteKey)
@@ -125,10 +139,12 @@ export function Player({
     setResolveNote('')
     setMediaInfo(null)
     setDecodedSize(null)
+    setBufferedAheadSec(0)
 
     let alive = true
     let art: Artplayer | null = null
     let lastSaved = 0
+    let lastBufferedWhole = -1
     let prefTimer: number | undefined
     const raw = episode.url
 
@@ -169,12 +185,44 @@ export function Player({
     const removeCloseTask = onDesktopClose(persistPlayback)
 
     const mount = async (url: string): Promise<void> => {
-      const options = await prepareArtOptions({ url, referer, accent: settings?.accent })
+      const options = await prepareArtOptions({
+        url,
+        referer,
+        accent: settings?.accent,
+        preloadMode: playCtxRef.current.preloadMode
+      })
       if (!alive) return
       art = createArt(el, options)
       artRef.current = art
       let seekApplied = false
       let outroTriggered = false
+      let nextWarmedUp = false
+
+      const refreshBuffered = (): void => {
+        if (!alive || !art?.video) return
+        const sec = Math.floor(getBufferedAheadSeconds(art.video))
+        if (sec !== lastBufferedWhole) {
+          lastBufferedWhole = sec
+          setBufferedAheadSec(sec)
+        }
+      }
+
+      const warmupNextEpisode = (): void => {
+        if (nextWarmedUp) return
+        const nextEp = detail?.lines[lineIndex]?.episodes[epIndex + 1]
+        if (!nextEp?.url) return
+        nextWarmedUp = true
+        if (isDirectMedia(nextEp.url)) {
+          void nativeProxyPrefetch(nextEp.url, referer)
+          return
+        }
+        void window.api.parse
+          .resolve(nextEp.url)
+          .then((r) => {
+            if (alive && r.ok) void nativeProxyPrefetch(r.url, referer)
+          })
+          .catch(() => undefined)
+      }
 
       void window.api.player
         .probe(url, { referer })
@@ -222,6 +270,7 @@ export function Player({
       }
       art.on('video:volumechange', persistPrefs)
       art.on('video:ratechange', persistPrefs)
+      art.on('video:progress', refreshBuffered)
 
       art.on('video:error', () => {
         if (!alive) return
@@ -231,21 +280,27 @@ export function Player({
       void save(true)?.catch(console.error)
       art.on('video:timeupdate', () => {
         void save()?.catch(console.error)
-        const skipOutro = playCtxRef.current.skipOutro
-        if (!alive || !art?.video || outroTriggered || skipOutro <= 0) return
+        refreshBuffered()
+        if (!alive || !art?.video) return
         const v = art.video
         const totalEps = detail?.lines[lineIndex]?.episodes.length ?? 0
-        if (
-          epIndex + 1 < totalEps &&
-          Number.isFinite(v.duration) &&
-          v.duration > skipOutro + 60 &&
-          v.duration - v.currentTime <= skipOutro
-        ) {
-          outroTriggered = true
-          notify(`片尾剩余 ${skipOutro} 秒，自动播放下一集`, 'info')
-          navigate(
-            `/play/${encodeURIComponent(siteKey)}/${encodeURIComponent(vodId)}/${lineIndex}/${epIndex + 1}`
+        const skipOutro = playCtxRef.current.skipOutro
+        if (epIndex + 1 < totalEps && Number.isFinite(v.duration) && v.duration > 60) {
+          const remaining = v.duration - v.currentTime
+          const warmupLead = Math.max(
+            resolvePreloadProfile(playCtxRef.current.preloadMode).nextEpisodeWarmupSec,
+            skipOutro + 30
           )
+          if (!nextWarmedUp && remaining <= warmupLead) {
+            warmupNextEpisode()
+          }
+          if (!outroTriggered && skipOutro > 0 && v.duration > skipOutro + 60 && remaining <= skipOutro) {
+            outroTriggered = true
+            notify(`片尾剩余 ${skipOutro} 秒，自动播放下一集`, 'info')
+            navigate(
+              `/play/${encodeURIComponent(siteKey)}/${encodeURIComponent(vodId)}/${lineIndex}/${epIndex + 1}`
+            )
+          }
         }
       })
       art.on('video:pause', () => { if (alive) void save(true)?.catch(console.error) })
@@ -295,6 +350,7 @@ export function Player({
     return () => {
       alive = false
       removeCloseTask()
+      void nativeProxyCancelPrefetch()
       void persistPlayback().catch(console.error)
       artRef.current = null
       art?.destroy(false)
@@ -379,8 +435,12 @@ export function Player({
   )
 
   // 每次渲染把最新值塞进 ref，供只依赖 url 的播放器 effect 在事件回调里读取，
-  // 这样「找其它片源」后自动换源、播放中改跳片头/片尾都能即时生效，又不打断正在播的流。
-  playCtxRef.current = { tryAutoSwitch, skipIntro, skipOutro }
+  // 这样「找其它片源」后自动换源、播放中改跳片头/片尾或预加载档位都能即时生效，又不打断正在播的流。
+  playCtxRef.current = { tryAutoSwitch, skipIntro, skipOutro, preloadMode }
+
+  useEffect(() => {
+    applyArtPreloadMode(artRef.current, preloadMode)
+  }, [preloadMode])
 
   /** 查同部剧当前集历史续播秒数（优先采用换源带来的 ?t 参数）。
    *  只在挂载/换集时取一次快照，不订阅 history，避免播放中每 15 秒刷新历史导致整页重渲染。 */
@@ -745,6 +805,24 @@ export function Player({
                 ))}
               </select>
             </label>
+            <label className="player-skip-ctl" title={resolvePreloadProfile(preloadMode).description}>
+              <span>预加载</span>
+              <select
+                value={preloadMode}
+                onChange={(e) => void updateSettings({ preloadMode: e.target.value as PreloadMode })}
+              >
+                {PRELOAD_MODE_LIST.map((item) => (
+                  <option key={item.mode} value={item.mode}>
+                    {item.shortLabel}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {bufferedAheadSec > 0 ? (
+              <span className="tag tag-outline mono" title="当前播放点前方已缓存时长">
+                已缓冲 {bufferedAheadSec}s
+              </span>
+            ) : null}
 
             <span className="grow" />
 

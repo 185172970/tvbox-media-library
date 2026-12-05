@@ -424,9 +424,13 @@ export interface AppSettings {
   playerVolume?: number
   /** 记忆播放器倍速 */
   playerRate?: number
+  /** 点播预加载与并发缓冲策略 */
+  preloadMode?: PreloadMode
   /** 最近搜索历史 */
   searchHistory?: string[]
 }
+
+export type PreloadMode = 'standard' | 'balanced' | 'aggressive'
 
 export interface AppInfo {
   version: string
