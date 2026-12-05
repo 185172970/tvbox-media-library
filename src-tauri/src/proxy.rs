@@ -679,7 +679,16 @@ fn is_public_ip(address: IpAddr) -> bool {
 }
 
 fn is_fake_ip(address: IpAddr) -> bool {
-    matches!(address.to_canonical(), IpAddr::V4(ip) if matches!(ip.octets(), [198, 18 | 19, ..]))
+    match address.to_canonical() {
+        IpAddr::V4(ip) => matches!(ip.octets(), [198, 18 | 19, ..]),
+        // Clash / mihomo can return both A and AAAA Fake-IP answers. Only the
+        // benchmarking prefix 2001:2::/48 triggers fallback, never arbitrary IPv6 LANs.
+        IpAddr::V6(ip) => matches!(ip.segments(), [0x2001, 0x0002, 0, ..]),
+    }
+}
+
+fn needs_public_dns_fallback(addresses: &[SocketAddr]) -> bool {
+    !addresses.is_empty() && addresses.iter().all(|address| is_fake_ip(address.ip()))
 }
 
 #[derive(Deserialize)]
@@ -759,12 +768,9 @@ impl reqwest::dns::Resolve for PublicDns {
                 .copied()
                 .filter(|address| is_public_ip(address.ip()))
                 .collect();
-            // Only the benchmarking range used by Fake-IP DNS triggers the public fallback.
+            // Only the IPv4 / IPv6 benchmarking ranges used by Fake-IP DNS trigger fallback.
             // The media connection uses the vetted public answer, never a synthetic address.
-            if addresses.is_empty()
-                && !system.is_empty()
-                && system.iter().all(|address| is_fake_ip(address.ip()))
-            {
+            if addresses.is_empty() && needs_public_dns_fallback(&system) {
                 let (ipv4, ipv6) = tokio::join!(
                     resolve_public_dns(name.as_str(), "A", 1),
                     resolve_public_dns(name.as_str(), "AAAA", 28),
@@ -1502,6 +1508,8 @@ mod tests {
             "http://192.168.1.2/playlist.m3u8",
             "http://169.254.1.2/playlist.m3u8",
             "http://[fc00::1]/playlist.m3u8",
+            "http://198.18.0.140/playlist.m3u8",
+            "http://[2001:2::29]/playlist.m3u8",
             "file:///playlist.m3u8",
         ] {
             assert!(parse_target(address).is_none(), "{address}");
@@ -1523,6 +1531,34 @@ mod tests {
         assert!(public_dns_answers(body, 28).is_empty());
         assert!(is_fake_ip("198.18.4.151".parse().unwrap()));
         assert!(!is_fake_ip("192.168.1.2".parse().unwrap()));
+    }
+
+    #[test]
+    fn dual_stack_fake_ip_answers_trigger_public_dns_fallback() {
+        let ipv4 = SocketAddr::new("198.18.0.140".parse().unwrap(), 0);
+        let ipv6 = SocketAddr::new("2001:2::29".parse().unwrap(), 0);
+        assert!(needs_public_dns_fallback(&[ipv4]));
+        assert!(needs_public_dns_fallback(&[ipv6]));
+        assert!(needs_public_dns_fallback(&[ipv4, ipv6]));
+        assert!(!is_public_ip(ipv4.ip()));
+        assert!(!is_public_ip(ipv6.ip()));
+
+        // A different /48, private addresses, and empty answers must not enable fallback.
+        assert!(!needs_public_dns_fallback(&[]));
+        for address in [
+            "127.0.0.1",
+            "192.168.1.2",
+            "::1",
+            "fc00::1",
+            "fe80::1",
+            "2001:2:1::29",
+            "2001:db8::29",
+            "2606:4700:4700::1111",
+        ] {
+            let other = SocketAddr::new(address.parse().unwrap(), 0);
+            assert!(!needs_public_dns_fallback(&[other]), "{address}");
+            assert!(!needs_public_dns_fallback(&[ipv4, other]), "{address}");
+        }
     }
 
     #[tokio::test]
