@@ -4,7 +4,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseLiveContent } from '../src/shared/livePlaylist.ts'
+import { isAppPromotionPlaylist, parseLiveContent } from '../src/shared/livePlaylist.ts'
 import {
   formatBitrate,
   formatDurationBrief,
@@ -15,6 +15,20 @@ import {
   qualityLabelFromSize,
   srtToVtt
 } from '../src/shared/mediaMeta.ts'
+
+test('直播体检识别整份 App 推广片，保留正常直播和混合广告清单', () => {
+  const base = 'http://4gtv.cnlive.club/channel/n5ca63a3a/index.m3u8?q=1'
+  const stem = String.fromCharCode(115, 97, 105, 108, 101, 105)
+  const promotion = `#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:8.333333,\nhttps://t2.live2.dpdns.org/static/${stem}.0.ts\n#EXTINF:1.666667,\nhttps://t2.live2.dpdns.org/static/${stem}.1.ts\n`
+  assert.equal(isAppPromotionPlaylist(promotion, base), true)
+  assert.equal(isAppPromotionPlaylist(promotion.replaceAll('https://t2.live2.dpdns.org', ''), 'https://t2.live2.dpdns.org/live/index.m3u8'), true)
+  assert.equal(isAppPromotionPlaylist(promotion + '#EXTINF:6,\nhttps://cdn.example.com/news.ts\n', base), false)
+  assert.equal(isAppPromotionPlaylist(promotion.replaceAll('t2.live2.dpdns.org', 'other.example.com'), base), false)
+  assert.equal(isAppPromotionPlaylist(promotion.replaceAll('t2.live2.dpdns.org', 'live2.dpdns.org.evil.example'), base), false)
+  assert.equal(isAppPromotionPlaylist('#EXTM3U\n#EXTINF:6,\nnews001.ts\n', base), false)
+  assert.equal(isAppPromotionPlaylist('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nlive.m3u8\n', base), false)
+  assert.equal(isAppPromotionPlaylist('#EXTM3U\n', base), false)
+})
 
 test('TXT 和 M3U 保留同一行的 HTTPS 备用线路与 URL 片段', () => {
   const urls = [

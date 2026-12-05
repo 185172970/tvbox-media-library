@@ -20,6 +20,7 @@ import {
   toServerAreaParam
 } from '../src/shared/filterMeta'
 import { parseLivePlaylist, splitPlaylistUrls } from '../src/shared/livePlaylist'
+import { isDynamicLiveCatalog } from '../src/shared/dynamicLive'
 import { parseLooseJson } from '../src/shared/looseJson'
 import { parseLines } from '../src/shared/playLines'
 import type {
@@ -631,7 +632,7 @@ export async function mediaDetails(site: Site, item: Media, signal?: AbortSignal
 }
 
 export async function loadChannels(sources: Source[], signal?: AbortSignal) {
-  const feeds = sources.flatMap((source) => source.playlists)
+  const feeds = sources.flatMap((source) => source.playlists).filter((feed) => !isDynamicLiveCatalog(feed.url))
   const epgSet = new Set<string>()
   for (const source of sources) {
     for (const u of source.epgUrls ?? []) if (u.trim()) epgSet.add(u.trim())

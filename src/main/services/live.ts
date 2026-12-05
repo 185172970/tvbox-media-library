@@ -5,6 +5,8 @@ import { isHttpUrl } from '@shared/liveUrl'
 import { getSettings } from './settings'
 import { fetchText } from './http'
 import { getParsed, listSources } from './sources'
+import { isDynamicLiveCatalog, matchDynamicLiveChannel, dynamicChannelId } from '@shared/dynamicLive'
+import { loadDynamicLiveCatalog } from './liveProvider'
 
 /**
  * 电视直播源的解析。
@@ -102,8 +104,9 @@ export async function loadLive(force = false): Promise<LiveResult> {
   await Promise.all(
     sources.map(async (source) => {
       try {
-        const text = await fetchText(source.url, { timeout: settings.timeout })
-        const channels = parseLiveContent(text)
+        const channels = isDynamicLiveCatalog(source.url)
+          ? await loadDynamicLiveCatalog(force)
+          : parseLiveContent(await fetchText(source.url, { timeout: settings.timeout }))
         if (!channels.length) {
           stats.push({ ...source, channels: 0, error: '没有解析出任何频道，格式可能不兼容' })
           return
@@ -115,6 +118,16 @@ export async function loadLive(force = false): Promise<LiveResult> {
       }
     })
   )
+
+  if (all.some((ch) => dynamicChannelId(ch.url))) {
+    try {
+      const current = await loadDynamicLiveCatalog()
+      for (const channel of all) {
+        const matched = matchDynamicLiveChannel(channel.url, channel.name, current)
+        if (matched) channel.url = matched.url
+      }
+    } catch { /* Keep other subscriptions usable when this provider is offline. */ }
+  }
 
   const groups = mergeChannels(all)
   const result: LiveResult = { groups, total: all.length, sources: stats }

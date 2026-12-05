@@ -13,6 +13,7 @@ data/
 dist-web/
 src-tauri/target/
 src-tauri/gen/
+src-tauri/binaries/
 android/.gradle/
 android/local.properties
 android/build/

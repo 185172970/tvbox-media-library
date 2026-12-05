@@ -20,6 +20,7 @@ permissions:
 
 jobs:
   build-windows:
+    if: github.event.deleted != true
     name: Windows PC (Tauri 2)
     runs-on: windows-latest
     steps:
@@ -34,6 +35,16 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Go live bridge
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: bridge/go.sum
+
+      - name: Test live bridge
+        working-directory: bridge
+        run: go test ./...
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -54,6 +65,9 @@ jobs:
       - name: Test Rust backend
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 
+      - name: Check release labels
+        run: node scripts/check-release-labels.mjs dist-pc src-tauri/binaries
+
       - name: Prepare Windows artifacts (NSIS Installer + Portable ZIP)
         shell: pwsh
         run: |
@@ -69,6 +83,8 @@ jobs:
           if ($exe) {
             New-Item -ItemType Directory -Force -Path portable-stage | Out-Null
             Copy-Item $exe.FullName "portable-stage/TVBox Media Library.exe"
+            Copy-Item "src-tauri/binaries/live-bridge-x86_64-pc-windows-msvc.exe" "portable-stage/live-bridge.exe"
+            Copy-Item "bridge/THIRD-PARTY-NOTICES.txt" "portable-stage/THIRD-PARTY-NOTICES.txt"
             Copy-Item "LICENSE" "portable-stage/LICENSE.txt"
             Copy-Item "DISCLAIMER.md" "portable-stage/DISCLAIMER.md"
             Compress-Archive -Path "portable-stage/*" -DestinationPath "dist-release/TVBox-Media-Library-$version-win-x64-portable.zip" -Force
@@ -84,6 +100,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
+    if: github.event.deleted != true
     name: macOS DMG (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -112,6 +129,12 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+
+      - name: Setup Go live bridge
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: bridge/go.sum
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -151,6 +174,9 @@ jobs:
           mkdir -p dist-release
           cp "$1" "dist-release/TVBox-Media-Library-$version-macos-$RELEASE_ARCH.dmg"
 
+      - name: Check release labels
+        run: node scripts/check-release-labels.mjs dist-pc src-tauri/binaries
+
       - name: Upload macOS DMG
         uses: actions/upload-artifact@v4
         with:
@@ -159,6 +185,7 @@ jobs:
           if-no-files-found: error
 
   build-web-android:
+    if: github.event.deleted != true
     name: Web PWA & Android (Mobile / TV / TV Legacy)
     runs-on: ubuntu-latest
     steps:
@@ -195,6 +222,9 @@ jobs:
           npm run build:web
           cd android
           ./gradlew --no-daemon :app:assembleMobileRelease :app:assembleTvRelease :app:assembleTvLegacyRelease
+
+      - name: Check release labels
+        run: node scripts/check-release-labels.mjs dist-web
 
       - name: Sign Android APKs and verify publisher certificate
         if: github.event_name != 'pull_request'
@@ -291,6 +321,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: TVBox Media Library ${{ steps.meta.outputs.tag }}
           prerelease: ${{ steps.meta.outputs.prerelease }}
+          draft: false
           generate_release_notes: false
           body_path: CHANGELOG.md
           fail_on_unmatched_files: true

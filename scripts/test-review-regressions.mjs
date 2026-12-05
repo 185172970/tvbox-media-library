@@ -128,6 +128,44 @@ test('直播地址格式统一过滤，嗅探解析保留类型 0，请求头只
   }
 })
 
+test('直播体检拒绝 HTTP 200 的推广片，旧版成功缓存不再掩盖故障', async () => {
+  const server = await makeServer()
+  const previous = globalThis.window
+  const url = 'https://media.example.com/promotion.m3u8'
+  const normal = 'https://media.example.com/live.m3u8'
+  const reads = []
+  let requests = 0
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: async (command, args) => {
+    if (command === 'native_store_read') {
+      reads.push(args.name)
+      return args.name === 'live-health' ? JSON.stringify({ [url]: { ok: true, at: Date.now(), ms: 1 } }) : null
+    }
+    if (command === 'native_http_request') {
+      requests++
+      const text = args.req.url === url
+        ? `#EXTM3U\n#EXTINF:8,\nhttps://t2.live2.dpdns.org/static/${String.fromCharCode(115, 97, 105, 108, 101, 105)}.0.ts\n#EXTINF:2,\nhttps://t2.live2.dpdns.org/static/${String.fromCharCode(115, 97, 105, 108, 101, 105)}.1.ts\n`
+        : '#EXTM3U\n#EXTINF:6,\nnews001.ts\n'
+      return { ok: true, status: 200, finalUrl: args.req.url, headers: {}, bodyBase64: Buffer.from(text).toString('base64') }
+    }
+  } } }
+  try {
+    const { probeLines } = await server.ssrLoadModule(fromRoot('src/main/services/liveHealth.ts'))
+    const { flushStore } = await server.ssrLoadModule(fromRoot('src/main/services/store.ts'))
+    const result = await probeLines([url, normal])
+    assert.equal(result[url].ok, false)
+    assert.equal(result[url].unavailableReason, 'app-promotion')
+    assert.match(result[url].error, /推广片/)
+    assert.equal(result[normal].ok, true)
+    assert.ok(!reads.includes('live-health'))
+    await probeLines([url, normal])
+    assert.equal(requests, 2)
+    await flushStore()
+  } finally {
+    globalThis.window = previous
+    await server.close()
+  }
+})
+
 test('桌面文件和外部播放 IPC 拒绝时保留错误消息', async () => {
   const server = await makeServer()
   const previous = globalThis.window

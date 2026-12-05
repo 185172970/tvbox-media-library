@@ -147,6 +147,13 @@ export async function nativeHttpRequest(req: NativeHttpRequest): Promise<NativeH
   }
 }
 
+export async function nativeLiveRequest(req: {
+  operation: 'catalog' | 'resolve'; channelId?: string; userId: string
+}): Promise<unknown> {
+  if (!isTauriRuntime()) throw new Error('动态直播源需要桌面版取流组件')
+  return invokeWithError<unknown>('native_live_request', { req })
+}
+
 export async function nativeStoreRead(name: string): Promise<string | null> {
   if (isTauriRuntime()) {
     return invoke<string | null>('native_store_read', { name })

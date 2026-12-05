@@ -47,6 +47,7 @@ import {
 } from '@services/library'
 import { clearLiveCache, loadLive } from '@services/live'
 import { clearHealth, getHealth, probeLines } from '@services/liveHealth'
+import { resolveLiveUrl } from '@services/liveProvider'
 import { probeMedia, probeMediaBatch, type MediaProbeOptions } from '@services/mediaProbe'
 import {
   addParse,
@@ -279,6 +280,10 @@ export const desktopApi = {
   },
 
   live: {
+    resolve: async (url: string, name = '', force = false) => {
+      await ensureBooted()
+      return resolveLiveUrl(url, name, force)
+    },
     load: async (force = false): Promise<LiveResult> => {
       await ensureBooted()
       return loadLive(Boolean(force))

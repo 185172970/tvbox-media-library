@@ -1,5 +1,6 @@
 mod players;
 mod proxy;
+mod live_bridge;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -26,6 +27,11 @@ use crate::proxy::{
 
 const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 const AUTHORIZED_CONFIGS: &str = ".authorized-config-files.json";
+
+#[tauri::command]
+async fn native_live_request(req: live_bridge::LiveBridgeRequest) -> Result<serde_json::Value, String> {
+    live_bridge::request(req).await
+}
 
 struct AppState {
     data_dir: PathBuf,
@@ -465,6 +471,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             native_http_request,
+            native_live_request,
             native_store_read,
             native_store_write,
             native_read_text_file,

@@ -1,5 +1,6 @@
 import Artplayer from 'artplayer'
 import Hls from 'hls.js'
+import mpegts from 'mpegts.js'
 import type { HlsConfig } from 'hls.js'
 import { toProxyUrl } from '@desktop/native'
 import { resolvePreloadProfile } from '@shared/preload'
@@ -90,6 +91,11 @@ function makeM3u8Loader(live: boolean, preloadMode?: PreloadMode) {
       })
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return
+        if (live && (data.response?.code === 401 || data.response?.code === 403)) {
+          hls.stopLoad()
+          art.emit('live:stream-error', data.details)
+          return
+        }
         if (recovered < 3) {
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             recovered++
@@ -104,6 +110,7 @@ function makeM3u8Loader(live: boolean, preloadMode?: PreloadMode) {
           }
         }
         art.notice.show = `播放出错：${data.details}`
+        if (live) art.emit('live:stream-error', data.details)
       })
       art.on('destroy', () => {
         window.clearTimeout(recoverTimer)
@@ -117,6 +124,24 @@ function makeM3u8Loader(live: boolean, preloadMode?: PreloadMode) {
   }
 }
 
+function playFlv(video: HTMLVideoElement, url: string, art: Artplayer): void {
+  if (!mpegts.getFeatureList().mseLivePlayback) {
+    art.notice.show = '当前环境不支持 FLV 播放，请使用外部播放器'
+    art.emit('live:stream-error', 'flv-unsupported')
+    return
+  }
+  const player = mpegts.createPlayer({ type: 'flv', isLive: true, url }, {
+    enableWorker: false, enableStashBuffer: true, stashInitialSize: 128,
+    autoCleanupSourceBuffer: true, autoCleanupMaxBackwardDuration: 30,
+    autoCleanupMinBackwardDuration: 10, liveBufferLatencyChasing: false
+  })
+  mpegts.LoggingControl.enableAll = false
+  player.on(mpegts.Events.ERROR, () => art.emit('live:stream-error', 'flv-error'))
+  player.attachMediaElement(video)
+  player.load()
+  art.on('destroy', () => { player.unload(); player.detachMediaElement(); player.destroy() })
+}
+
 export interface ArtOptions {
   url: string
   referer?: string
@@ -124,6 +149,7 @@ export interface ArtOptions {
   poster?: string
   /** 直播源通常没有时长/倍速的意义 */
   live?: boolean
+  mediaType?: 'hls' | 'flv'
   /** 点播预加载档位 */
   preloadMode?: PreloadMode
 }
@@ -137,13 +163,15 @@ export async function prepareArtOptions(opts: ArtOptions): Promise<ArtOptions & 
 }
 
 export function createArt(el: HTMLDivElement, opts: ArtOptions & { streamUrl: string }): Artplayer {
-  const hls = isHls(opts.url)
+  const hls = opts.mediaType === 'hls' || (!opts.mediaType && isHls(opts.url))
+  const flv = opts.mediaType === 'flv' || (!opts.mediaType && /\.flv(?:[?#]|$)/i.test(opts.url))
   const live = Boolean(opts.live)
   return new Artplayer({
     container: el,
     url: opts.streamUrl,
     ...(opts.poster ? { poster: opts.poster } : {}),
     ...(hls ? { type: 'm3u8' as const, customType: { m3u8: makeM3u8Loader(live, opts.preloadMode) } } : {}),
+    ...(flv ? { type: 'flv', customType: { flv: playFlv } } : {}),
     autoplay: true,
     volume: 0.8,
     pip: true,

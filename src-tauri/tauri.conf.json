@@ -4,9 +4,9 @@
   "version": "../package.json",
   "identifier": "io.github.u185172970.medialibrary.desktop",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm run build:live-bridge && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build:live-bridge && npm run build",
     "frontendDist": "../dist-pc"
   },
   "app": {
@@ -42,6 +42,8 @@
   },
   "bundle": {
     "active": true,
+    "externalBin": ["binaries/live-bridge"],
+    "resources": { "../bridge/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt" },
     "targets": ["nsis"],
     "icon": [
       "icons/32x32.png",

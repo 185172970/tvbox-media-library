@@ -1,3 +1,5 @@
+import { PROVIDER_STEM } from './providerWire.ts'
+
 export interface RawChannel {
   name: string
   url: string
@@ -10,6 +12,25 @@ export interface RawChannel {
 export interface ParsedLivePlaylist {
   channels: RawChannel[]
   epgUrls: string[]
+}
+
+export const LIVE_APP_PROMOTION_ERROR = '源站返回“下载 App”推广片，未提供直播节目'
+
+/** 只识别已核实的整份推广片清单，不把正常直播中的单个广告分片当作故障。 */
+export function isAppPromotionPlaylist(text: string, baseUrl: string): boolean {
+  if (!/^\s*#EXTM3U\b/i.test(text)) return false
+  const entries = text.split(/\r?\n/).map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'))
+  return entries.length > 0 && entries.every((entry) => {
+    try {
+      const url = new URL(entry, baseUrl)
+      return /^https?:$/.test(url.protocol)
+        && (url.hostname === 'live2.dpdns.org' || url.hostname.endsWith('.live2.dpdns.org'))
+        && new RegExp(`^/static/${PROVIDER_STEM}\\.\\d+\\.ts$`, 'i').test(url.pathname)
+    } catch {
+      return false
+    }
+  })
 }
 
 export function splitPlaylistUrls(value: string): string[] {

@@ -127,6 +127,12 @@
   ],
   "lives": [
     {
+      "name": "动态直播·全部频道（桌面版）",
+      "type": 0,
+      "url": "https://live-provider.invalid/catalog",
+      "epg": "https://epg.112114.xyz/?ch={name}&date={date}"
+    },
+    {
       "name": "港澳台·香港频道（m3u）",
       "type": 0,
       "url": "https://live.hacks.tools/tv/ipv4/categories/hong_kong.m3u",
@@ -148,12 +154,6 @@
       "name": "港澳台·亚太扩展（m3u）",
       "type": 0,
       "url": "https://raw.githubusercontent.com/rivergod520/iptv2/main/from-the-web/from-the-web.m3u",
-      "epg": "https://epg.112114.xyz/?ch={name}&date={date}"
-    },
-    {
-      "name": "多地区·zyq1120 备用（含台湾）",
-      "type": 0,
-      "url": "https://raw.githubusercontent.com/zyq1120/iptv-playlist/main/iptv-ffprobe-only.m3u",
       "epg": "https://epg.112114.xyz/?ch={name}&date={date}"
     },
     {

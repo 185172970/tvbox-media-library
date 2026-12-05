@@ -1,5 +1,7 @@
 import type { LiveHealth } from '@shared/types'
 import { isHttpUrl } from '@shared/liveUrl'
+import { isAppPromotionPlaylist, LIVE_APP_PROMOTION_ERROR } from '@shared/livePlaylist'
+import { dynamicChannelId } from '@shared/dynamicLive'
 import { DEFAULT_UA, matchHeaderRules } from './http'
 import { getSettings } from './settings'
 import { getParsed, listSources } from './sources'
@@ -8,15 +10,15 @@ import { readStore, writeStore } from './store'
 /**
  * 直播线路体检。
  *
- * 公开 IPTV 源的真实可用率很低（实测某条主力源 27% 的线路是死链，另一条 88%），
- * 而一个频道往往挂着好几条线路 —— 只要知道「哪几条是活的」，点击体验就从
- * 「随缘播放 + 手动换线」变成「直接播通的那条」。
+ * 同一频道可能有多条线路，检查列表内容供播放时选择备用线路。
+ * 动态源在用户点播时取流，不批量申请短期签名，也不把目录页面误报为死链。
  *
  * 体检刻意做得很轻：只读响应体的前几 KB，够看到 #EXTM3U 就够。
  * 绝不能把整条流拉下来 —— 那是几百 MB 的事，而且直播流根本不会结束。
  */
 
-const STORE = 'live-health'
+// 旧版把合法 M3U 格式的推广片也标成正常，新规则不复用旧的成功缓存。
+const STORE = 'live-health-v2'
 /** 只读这么多字节就够判断了：master/media 播放列表都在最前面 */
 const MAX_BYTES = 4096
 /** 探测通的线路 30 分钟内不重复探；不通的 5 分钟后重试（公开源恢复得很快） */
@@ -36,6 +38,7 @@ export function isFresh(h: LiveHealth | undefined, now = Date.now()): boolean {
 
 interface ProbeOutcome {
   ok: boolean
+  unavailableReason?: LiveHealth['unavailableReason']
   ms: number
   height?: number
   bandwidth?: number
@@ -64,6 +67,10 @@ async function probeOne(url: string, timeout: number, header: Record<string, str
     if (!/#EXTM3U/i.test(text)) {
       const type = res.headers['content-type'] ?? ''
       return { ok: false, ms, error: type ? `不是 m3u8（${type.split(';')[0]}）` : '返回的不是 m3u8' }
+    }
+
+    if (isAppPromotionPlaylist(text, res.finalUrl || url)) {
+      return { ok: false, ms, unavailableReason: 'app-promotion', error: LIVE_APP_PROMOTION_ERROR }
     }
 
     // master 播放列表：顺手记下最高一档，挑线路时能偏向高画质的那条
@@ -120,7 +127,7 @@ export async function probeLines(
   const now = Date.now()
 
   const unique = [...new Set(urls.map((u) => u.trim()).filter(Boolean))]
-  const targets = unique.filter(isHttpUrl)
+  const targets = unique.filter((url) => isHttpUrl(url) && !dynamicChannelId(url))
   const todo = options.force
     ? targets
     : targets.filter((u) => !isFresh(store[u], now)).slice(0, MAX_URLS)
@@ -141,6 +148,7 @@ export async function probeLines(
         ok: o.ok,
         ms: o.ms,
         at: Date.now(),
+        ...(o.unavailableReason ? { unavailableReason: o.unavailableReason } : {}),
         ...(o.height ? { height: o.height } : {}),
         ...(o.bandwidth ? { bandwidth: o.bandwidth } : {}),
         ...(o.error ? { error: o.error } : {})

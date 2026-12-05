@@ -301,6 +301,12 @@ export interface LiveGroupEntry {
   channels: LiveChannelEntry[]
 }
 
+export interface LivePlayback {
+  url: string
+  provider?: 'dynamic'
+  mediaType?: 'hls' | 'flv'
+}
+
 export interface LiveSourceStat {
   name: string
   url: string
@@ -323,6 +329,8 @@ export interface LiveResult {
  */
 export interface LiveHealth {
   ok: boolean
+  /** 已确认返回了推广片而非直播，播放时应跳过此线路。 */
+  unavailableReason?: 'app-promotion'
   /** 探测耗时（毫秒） */
   ms: number
   /** 探测时间戳 */

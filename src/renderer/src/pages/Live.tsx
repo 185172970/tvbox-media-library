@@ -1,5 +1,6 @@
 import type { LiveChannelEntry, LiveHealth } from '@shared/types'
 import { isHttpUrl } from '@shared/liveUrl'
+import { dynamicChannelId } from '@shared/dynamicLive'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { NavLink } from 'react-router-dom'
 import { EmptyState } from '@/components/EmptyState'
@@ -21,6 +22,10 @@ function healthOf(urls: string[], table: HealthMap): ChannelHealth {
   let dead = 0
   let unknown = 0
   for (const u of urls) {
+    if (dynamicChannelId(u) && !table[u]?.ok) {
+      unknown++
+      continue
+    }
     if (!isHttpUrl(u)) {
       unknown++
       continue
@@ -54,6 +59,11 @@ export function Live(): JSX.Element {
   const [showDead, setShowDead] = useState(false)
   const [probing, setProbing] = useState(false)
   const [picking, setPicking] = useState(false)
+  const [connecting, setConnecting] = useState(false)
+  const [streamError, setStreamError] = useState('')
+  const [retrySeq, setRetrySeq] = useState(0)
+  const forceNextRef = useRef(false)
+  const renewedRef = useRef(false)
   /** 已经交给主进程探过的地址，避免每次切分组都重探一遍 */
   const warmedRef = useRef<Set<string>>(new Set())
 
@@ -95,7 +105,8 @@ export function Live(): JSX.Element {
 
   /** 某条线路的体检结果，用来在切线路的 chip 上打点 */
   const urlHealth = useCallback(
-    (target: string): LiveHealth | undefined => (isHttpUrl(target) ? health[target] : undefined),
+    (target: string): LiveHealth | undefined =>
+      isHttpUrl(target) && (!dynamicChannelId(target) || health[target]?.ok) ? health[target] : undefined,
     [health]
   )
 
@@ -123,6 +134,7 @@ export function Live(): JSX.Element {
     async (list: LiveChannelEntry[]): Promise<void> => {
       const urls = [...new Set(list.flatMap((c) => c.urls.map((u) => u.url)))]
         .filter(isHttpUrl)
+        .filter((u) => !dynamicChannelId(u))
         .filter((u) => !warmedRef.current.has(u))
       if (!urls.length) return
       for (const u of urls) warmedRef.current.add(u)
@@ -147,6 +159,10 @@ export function Live(): JSX.Element {
   }, [channels, warm])
 
   const url = picked?.urls[lineIndex]?.url ?? ''
+  const dynamic = Boolean(dynamicChannelId(url))
+  const lineUnavailable = !dynamic && health[url]?.unavailableReason === 'app-promotion'
+
+  useEffect(() => { renewedRef.current = false }, [url, pickSeq])
 
   // 播放器事件处理里要读到「最新一次选择」，而播放器实例只在 url 变化时重建，
   // 用 ref 兜住，免得同一条地址被两条线路共用时拿到过期的 lineIndex。
@@ -158,36 +174,58 @@ export function Live(): JSX.Element {
   // 换频道/换线路时重建播放器实例 —— Artplayer 的 url 不支持热切换 hls 流
   useEffect(() => {
     const el = stageRef.current
-    if (!el || !url) return
+    if (!el || !url || lineUnavailable || picking) return
     el.innerHTML = ''
+    setConnecting(true)
+    setStreamError('')
+    const started = Date.now()
+    const force = forceNextRef.current
+    forceNextRef.current = false
     let active = true
     let current: ReturnType<typeof createArt> | undefined
-    void prepareArtOptions({ url, accent: settings?.accent, live: true }).then((options) => {
-      if (!active) return
-      const art = createArt(el, options)
-      current = art
-      artRef.current = art
-      art.on('video:error', () => {
-        const { picked: cur, lineIndex: idx } = latestRef.current
-        const total = cur?.urls.length ?? 0
-        // 这条拉不起来就自己换下一条 —— 这正是「很多都不能观看」的地方，
-        // 不该让人一条条手动试
-        if (cur && idx + 1 < total) {
-          setLineIndex(idx + 1)
-          notify(`这条线路拉不起来，已自动换到第 ${idx + 2} / ${total} 条`, 'warn')
-          return
-        }
-        art.notice.show = '这个频道拉流失败，换一条线路试试'
+    let recovering = false
+    const fail = (message: string): void => {
+      if (!active || recovering) return
+      recovering = true
+      if (dynamic && !renewedRef.current) {
+        renewedRef.current = true
+        forceNextRef.current = true
+        setRetrySeq((n) => n + 1)
+        return
+      }
+      const { picked: cur, lineIndex: idx } = latestRef.current
+      const next = cur?.urls.findIndex((u, i) => i > idx && health[u.url]?.unavailableReason !== 'app-promotion') ?? -1
+      if (next >= 0) {
+        setLineIndex(next)
+        notify(`这条线路拉不起来，已自动换到第 ${next + 1} / ${cur!.urls.length} 条`, 'warn')
+      } else {
+        setConnecting(false)
+        setStreamError(message)
+      }
+    }
+    void window.api.live.resolve(url, latestRef.current.picked?.name ?? '', force)
+      .then((playback) => prepareArtOptions({ url: playback.url, mediaType: playback.mediaType, accent: settings?.accent, live: true }))
+      .then((options) => {
+        if (!active) return
+        const art = createArt(el, options)
+        current = art
+        artRef.current = art
+        art.on('video:loadeddata', () => {
+          if (!active) return
+          setConnecting(false)
+          setHealth((table) => ({ ...table, [url]: { ok: true, at: Date.now(), ms: Date.now() - started } }))
+        })
+        art.on('video:error', () => fail('这个频道播放失败，请重新取流或换一条线路'))
+        art.on('live:stream-error', () => fail('直播连接中断，重新取流后仍未恢复，请稍后重试'))
+      }).catch((err) => {
+        fail(err instanceof Error ? err.message : String(err))
       })
-    }).catch(() => {
-      if (active) notify('无法初始化直播播放器，请重试。', 'warn')
-    })
     return () => {
       active = false
       artRef.current = null
       current?.destroy(false)
     }
-  }, [url, picking, settings?.accent, notify])
+  }, [url, picking, lineUnavailable, settings?.accent, notify, dynamic, retrySeq, pickSeq])
 
   /** 点频道的递增序号：快速连点时，晚返回的旧探线结果按序号丢弃 */
   const playSeqRef = useRef(0)
@@ -207,16 +245,23 @@ export function Live(): JSX.Element {
       }
       setLineIndex(0)
 
-      const urls = channel.urls.map((u) => u.url).filter(isHttpUrl)
-      if (!urls.length) return
+      const dynamicLine = channel.urls.findIndex((u) => dynamicChannelId(u.url))
+      const urls = channel.urls.map((u) => u.url).filter((u) => isHttpUrl(u) && !dynamicChannelId(u))
+      if (!urls.length) {
+        if (dynamicLine >= 0) setLineIndex(dynamicLine)
+        return
+      }
       setPicking(true)
       try {
         const next = await probe(urls)
         // 探线期间用户已经点了别的频道，这次结果作废，别覆盖新频道的线路
         if (playSeqRef.current !== seq) return
         const hit = next ? channel.urls.findIndex((u) => next[u.url]?.ok) : -1
-        if (hit > 0) setLineIndex(hit)
-        else if (next && hit < 0) {
+        if (hit >= 0) setLineIndex(hit)
+        else if (dynamicLine >= 0) setLineIndex(dynamicLine)
+        else if (next) {
+          const candidate = channel.urls.findIndex((u) => next[u.url]?.unavailableReason !== 'app-promotion')
+          if (candidate >= 0) setLineIndex(candidate)
           notify(`${channel.name}：${urls.length} 条线路都没拉起来，可以换一个频道试试`, 'warn')
         }
       } finally {
@@ -237,7 +282,8 @@ export function Live(): JSX.Element {
   const openExternal = useCallback(async (): Promise<void> => {
     if (!picked || !url) return
     try {
-      await window.api.player.open(url, picked.name)
+      const playback = await window.api.live.resolve(url, picked.name)
+      await window.api.player.open(playback.url, picked.name)
     } catch (err) {
       notify(`打开外部播放器失败：${(err as Error).message}`, 'danger')
     }
@@ -245,9 +291,18 @@ export function Live(): JSX.Element {
 
   const copyUrl = useCallback(async (): Promise<void> => {
     if (!url) return
-    await navigator.clipboard.writeText(url)
-    notify('播放地址已复制', 'success')
-  }, [url, notify])
+    try {
+      const playback = await window.api.live.resolve(url, picked?.name ?? '')
+      await navigator.clipboard.writeText(playback.url)
+      notify(dynamic ? '当前播放地址已复制，签名过期后需重新取流' : '播放地址已复制', 'success')
+    } catch (err) { notify(`复制播放地址失败：${(err as Error).message}`, 'warn') }
+  }, [url, picked, dynamic, notify])
+
+  const retry = (): void => {
+    renewedRef.current = false
+    forceNextRef.current = true
+    setRetrySeq((n) => n + 1)
+  }
 
   const recheck = useCallback(async (): Promise<void> => {
     await window.api.live.clearHealth()
@@ -396,6 +451,7 @@ export function Live(): JSX.Element {
                 <div className="live-stage-head">
                   <span className="live-stage-name">{picked.name}</span>
                   <span className="tag tag-outline">{picked.group}</span>
+                  {dynamic ? <span className="tag tag-outline">动态取流</span> : null}
                   {picked.urls.length > 1 ? (
                     <span className="source-chips">
                       {picked.urls.map((u, i) => {
@@ -417,6 +473,9 @@ export function Live(): JSX.Element {
                     </span>
                   ) : null}
                   <span className="grow" />
+                  <button type="button" className="btn btn-ghost btn-sm" disabled={picking || connecting} onClick={retry}>
+                    <Icon name="refresh" size={13} />重新取流
+                  </button>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
@@ -436,10 +495,20 @@ export function Live(): JSX.Element {
                     复制地址
                   </button>
                 </div>
+                {connecting && !picking && !streamError ? (
+                  <div className="banner">{dynamic ? '正在申请直播地址并连接频道…' : '正在连接频道…'}</div>
+                ) : null}
+                {streamError && !picking ? <div className="banner banner-warn">{streamError}</div> : null}
                 {picking ? (
                   <div className="live-stage live-stage-msg">
                     <span className="spin" />
                     <div className="live-stage-msg-desc">正在挑一条能用的线路…</div>
+                  </div>
+                ) : lineUnavailable ? (
+                  <div className="live-stage live-stage-msg">
+                    <div className="live-stage-msg-desc">
+                      此线路仅返回源站推广片，暂不能在这里观看。请选择其他线路或频道。
+                    </div>
                   </div>
                 ) : (
                   <div className="live-stage" ref={stageRef} />
