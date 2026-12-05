@@ -4,10 +4,9 @@ import { readStore, updateStore } from './store'
 
 const NAME = 'settings'
 
-export type SettingsPatch = Omit<Partial<AppSettings>, 'externalPlayer' | 'window' | 'ai'> & {
+export type SettingsPatch = Omit<Partial<AppSettings>, 'externalPlayer' | 'window'> & {
   externalPlayer?: Partial<AppSettings['externalPlayer']>
   window?: Partial<AppSettings['window']>
-  ai?: Partial<AppSettings['ai']>
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -21,8 +20,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   filterCommentary: true,
   externalPlayer: { command: '', args: ['{url}'], prefer: ['PotPlayer', 'mpv', 'VLC', 'IINA'] },
   window: { width: 1440, height: 900 },
-  // API Key 默认留空：没填之前「AI 总结本集」按钮会提示去设置页填
-  ai: { apiKey: '', model: 'deepseek-flash', baseUrl: '' },
   theme: 'dark',
   autoSwitchSource: true,
   skipIntro: 0,
@@ -33,12 +30,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
 }
 
 function mergeSettings(current: AppSettings, patch: SettingsPatch): AppSettings {
+  const { ai: _legacyAi, ...rest } = patch as SettingsPatch & { ai?: unknown }
   return {
     ...current,
-    ...patch,
-    externalPlayer: { ...current.externalPlayer, ...patch.externalPlayer },
-    window: { ...current.window, ...patch.window },
-    ai: { ...current.ai, ...patch.ai }
+    ...rest,
+    externalPlayer: { ...current.externalPlayer, ...rest.externalPlayer },
+    window: { ...current.window, ...rest.window }
   }
 }
 

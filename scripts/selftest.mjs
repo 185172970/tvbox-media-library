@@ -859,76 +859,7 @@ check(
   []
 )
 
-console.log('\n[10/13] AI 剧情总结（点击才请求）')
-
-check(
-  'window.api.ai.summarize 是函数',
-  await evalJs('typeof window.api.ai?.summarize'),
-  'function'
-)
-
-check(
-  'window.api.ai.summarizeVisual 是函数（看片模式）',
-  await evalJs('typeof window.api.ai?.summarizeVisual'),
-  'function'
-)
-
-// 有人在设置里填过真 Key 时，这里刻意**不**发请求：自检不该花用户的钱，
-// 也不该依赖外网。所以只按「有没有 Key」分别断言界面该有的样子。
-const hasKey = JSON.parse(
-  await evalJs(
-    "window.api.settings.get().then((s) => JSON.stringify(Boolean((s.ai?.apiKey ?? '').trim())))"
-  )
-)
-
-if (!hasKey) {
-  // 没 Key 时主进程在发请求之前就抛了，这条同时证明它不会偷偷联网
-  const noKey = await evalJs(
-    "window.api.ai.summarize({ vodName: '自检影片甲', epName: '第01集', epIndex: 0, epTotal: 2 })" +
-      ".then(() => 'ok', (e) => e.message)"
-  )
-  check('没配 API Key 时给出明确提示', /还没有配置 DeepSeek API Key/.test(noKey), true)
-}
-
-await goto('#/play/self_cms_base/1/0/1', '自检影片甲')
-await waitFor("document.querySelectorAll('.ai-block').length", (v) => v >= 1)
-
-const ai = JSON.parse(
-  await evalJs(`JSON.stringify({
-    blocks: document.querySelectorAll('.ai-block').length,
-    sub: document.querySelector('.ai-sub')?.textContent?.trim() ?? '',
-    hint: document.querySelector('.ai-hint')?.textContent?.trim() ?? '',
-    primary: document.querySelector('.ai-head .btn-primary')?.textContent?.trim() ?? '',
-    disabled: document.querySelector('.ai-head .btn')?.disabled ?? null,
-    body: document.body.innerText.replace(/\\s+/g, ' ').slice(0, 160),
-    hash: location.hash,
-    title: document.querySelector('.page-title')?.textContent?.trim() ?? '',
-    afterUrl: (() => {
-      const url = document.querySelector('.player-url')
-      const block = document.querySelector('.ai-block')
-      if (!url || !block) return false
-      return Boolean(url.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING)
-    })()
-  })`)
-)
-
-check('AI 区块只出现一次', ai.blocks, 1)
-console.log(`    （诊断）页面开头：${ai.body}`)
-console.log(`    （诊断）hash=${ai.hash} title=${ai.title}`)
-check('AI 区块排在视频地址下面', ai.afterUrl, true)
-check('区块说明写明点了才开始', /点了才开始/.test(ai.sub), true)
-check('主动作是「看一遍再总结」而不是纯文本推断', /看一遍再总结/.test(ai.primary), true)
-
-if (hasKey) {
-  check('配了 Key 时按钮可以点', ai.disabled, false)
-  check('配了 Key 时不显示设置引导', /还没有配置/.test(ai.hint), false)
-  check('开始时说明会抽帧、以及画面没有声音', /抓一张画面/.test(ai.hint) && /没有声音/.test(ai.hint), true)
-} else {
-  check('没配 Key 时按钮是禁用的', ai.disabled, true)
-  check('没配 Key 时给出设置入口', /设置/.test(ai.hint), true)
-}
-
-console.log('\n[11/13] 解析接口（本地桩：读分享页 / 兜底问接口 / 坏的排后面）')
+console.log('\n[10/13] 解析接口（本地桩：读分享页 / 兜底问接口 / 坏的排后面）')
 
 // 这一段的桩都在本地，不碰外网。跑完只删自己加的那两条，不碰你自己的解析接口。
 const existingParses = JSON.parse(
@@ -1045,7 +976,7 @@ const leftOver = JSON.parse(
 )
 check('跑完没有留下自检用的解析接口', leftOver, existingParses)
 
-console.log('\n[12/13] 首页内容位（配置里的 home.sections 优先）')
+console.log('\n[11/13] 首页内容位（配置里的 home.sections 优先）')
 const homeSections = JSON.parse(
   await evalJs(
     `window.api.home.sections(true).then(s => JSON.stringify(s.map(x => ({ title: x.title, origin: x.origin, siteKey: x.siteKey ?? null, n: x.items.length, first: x.items[0]?.vod_name ?? null, error: x.error ?? null }))))`
@@ -1086,7 +1017,7 @@ check('首页把拉到的内容位画成了两条横排（写错的那条只有�
 check('内容位里的卡片真的渲染出来了', homeDom.cards > 0, true)
 check('第一条卡片有片名', homeDom.first.length > 0, true)
 
-console.log('\n[13/13] 外部播放器（检测 + 兜底的地址校验）')
+console.log('\n[12/13] 外部播放器（检测 + 兜底的地址校验）')
 // 这一步在每台机器上的结果都不一样（谁的电脑上装了什么播放器就有什么），
 // 所以只能断言「形状对」和「非法输入会被挡住」，不能断言找到几个。
 const localPlayers = JSON.parse(await evalJs('window.api.player.detect().then(p => JSON.stringify(p))'))
@@ -1133,7 +1064,7 @@ const playerResult = await evalJs(
 check('点完会给出结果，而不是一直转圈', /找到 \d+ 个|一个都没找到/.test(playerResult), true)
 console.log(`    （诊断）本机播放器：${localPlayers.length} 个，界面提示：${playerResult}`)
 
-console.log('\n[14/14] 完整影视筛选（服务端实证 / 本地范围说明 / 搜索双阶段 / 竞态保护）')
+console.log('\n[13/13] 完整影视筛选（服务端实证 / 本地范围说明 / 搜索双阶段 / 竞态保护）')
 
 // 1. 主动探测桩站点的真实服务端筛选能力
 const probedCaps = JSON.parse(
@@ -1302,8 +1233,7 @@ await sleep(400)
 const sameVideoInstance = await evalJs("document.querySelector('.player-stage video') === window.__keepAliveVid")
 check('从设置页点「正在播放」切回后保持同一个播放器实例不重载', sameVideoInstance, true)
 
-// 把使用者原本的收藏与观看记录放回去。放在最后是因为 [10/13] 也会开播放页、
-// 也会往历史里写一条。
+// 把使用者原本的收藏与观看记录放回去。放在最后，确保前面所有播放页自检产生的历史都被覆盖还原。
 await evalJs('window.api.library.clearFavorites()')
 await evalJs('window.api.library.clearHistory()')
 for (const f of [...(libraryBackup.favorites ?? [])].reverse()) {

@@ -9,11 +9,11 @@
 
 ---
 
-## 全平台客户端一览（v0.1.5）
+## 全平台客户端一览（v0.1.6）
 
 | 平台 / 版本 | 包名 / 形态 | 系统要求 | 核心技术 | 特点与适用场景 |
 | --- | --- | --- | --- | --- |
-| **Windows 桌面端** | Tauri 2 NSIS 安装包 / 免安装 ZIP（**~5–10 MB**） | Windows 10 / 11（内置 WebView2） | Rust + Tauri 2 + React 19 + ArtPlayer + hls.js（支持外部播放器） | Cinema Atelier 曜石影院/温润画廊双主题、焦点幕布首页、本机流式防盗链代理、画质体积探测、双阶段筛选、AI 剧情总结、后台保活 |
+| **Windows 桌面端** | Tauri 2 NSIS 安装包 / 免安装 ZIP（**~5–10 MB**） | Windows 10 / 11（内置 WebView2） | Rust + Tauri 2 + React 19 + ArtPlayer + hls.js（支持外部播放器） | Cinema Atelier 曜石影院/温润画廊双主题、焦点幕布首页、本机流式防盗链代理、画质体积探测、双阶段筛选、后台保活 |
 | **macOS 桌面端** | Apple Silicon `macos-arm64.dmg` / Intel `macos-x64.dmg` | macOS 11 或更新版本 | Rust + Tauri 2 + 系统 WKWebView | 配置和缓存保存在 `~/Library/Application Support/io.github.u185172970.medialibrary.desktop/` |
 | **手机网页端（PWA）** | 静态站点 `dist-web/` | iOS Safari / 现代浏览器 | HTML5 Video + hls.js | 响应式移动端/TV 布局，iOS 可「添加到主屏幕」作 Web App |
 | **Android 手机通用版** | `io.github.u185172970.medialibrary` | Android 8.0+ (API 26) | **AndroidX Media3 ExoPlayer 1.5** | 手机自适应界面，支持切换电视模式、局域网扫码推送、HTTP/HTTPS 全协议 |
@@ -88,7 +88,7 @@ macOS DMG 使用临时签名（ad-hoc），尚未经过 Apple 公证。首次打
 | --- | --- |
 | `src/shared/` | 跨端共享核心：TVBox 配置解析、CMS 协议、跨站分类树归并、多维筛选归一化、直播列表与 EPG 节目表解析、宽松 JSON 容错 |
 | `src/renderer/` | Windows / macOS 桌面端 React 19 + Cinema Atelier 双主题界面 |
-| `src/desktop/`、`src/main/services/` | 桌面端核心业务引擎（聚合搜索、分类浏览、解析引擎、画质探测、AI 总结）与 Tauri 原生桥接层 |
+| `src/desktop/`、`src/main/services/` | 桌面端核心业务引擎（聚合搜索、分类浏览、解析引擎、画质探测）与 Tauri 原生桥接层 |
 | `src-tauri/` | Rust 后端：无 CORS 网络请求、Windows 便携 `data/` 与 macOS 应用数据目录、`127.0.0.1` 流式媒体代理、本机外部播放器探测与拉起 |
 | `web/` | 手机网页、PWA 与 Android 8+ 手机/TV 共用前端界面 |
 | `android/` | Android 三风味客户端（`mobile` / `tv` / `tvLegacy`） |

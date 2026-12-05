@@ -252,7 +252,6 @@ export function Settings(): JSX.Element {
 
         <ParseSettingsSection />
         {settings ? <GeneralSettings settings={settings} onPatch={updateSettings} /> : null}
-        {settings ? <AiSettingsSection settings={settings} onPatch={updateSettings} /> : null}
 
         <section className="section">
           <div className="section-head">
@@ -894,115 +893,6 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
             保存设置
           </button>
           <button type="button" className="btn" disabled={!dirty} onClick={discard}>
-            放弃修改
-          </button>
-        </div>
-      </div>
-    </section>
-  )
-}
-
-function AiSettingsSection({ settings, onPatch }: GeneralProps): JSX.Element {
-  const [draft, setDraft] = useState<AppSettings>(settings)
-  const [showKey, setShowKey] = useState(false)
-  // 与通用区块同理：用户编辑过就不再被外部 settings 变更整体重置
-  const editedRef = useRef(false)
-  useEffect(() => {
-    if (!editedRef.current) setDraft(settings)
-  }, [settings])
-
-  const dirty = JSON.stringify(draft.ai) !== JSON.stringify(settings.ai)
-  const hasKey = (settings.ai?.apiKey ?? '').trim().length > 0
-
-  const patchAi = (part: Partial<AppSettings['ai']>): void => {
-    editedRef.current = true
-    setDraft({ ...draft, ai: { ...draft.ai, ...part } })
-  }
-
-  return (
-    <section className="section">
-      <div className="section-head">
-        <div className="section-title">AI 总结</div>
-        <div className="section-more">
-          {dirty ? '有未保存的修改' : hasKey ? '已配置' : '还没配置 API Key'}
-        </div>
-      </div>
-      <div className="panel panel-body-pad">
-        <div className="field">
-          <label>DeepSeek API Key</label>
-          <div className="hstack">
-            <input
-              className="input mono grow"
-              type={showKey ? 'text' : 'password'}
-              placeholder="sk-..."
-              autoComplete="off"
-              spellCheck={false}
-              value={draft.ai.apiKey}
-              onChange={(e) => patchAi({ apiKey: e.target.value })}
-            />
-            <button type="button" className="btn btn-sm" onClick={() => setShowKey((v) => !v)}>
-              {showKey ? '隐藏' : '显示'}
-            </button>
-          </div>
-          <div className="field-hint">
-            在 <span className="mono">platform.deepseek.com</span> 的「API keys」里创建。只保存在本机{' '}
-            <span className="mono">data/settings.json</span>，不会上传到任何地方。
-          </div>
-        </div>
-
-        <div className="field" style={{ maxWidth: 260 }}>
-          <label>模型</label>
-          <input
-            className="input mono"
-            list="ai-models"
-            value={draft.ai.model}
-            onChange={(e) => patchAi({ model: e.target.value })}
-          />
-          <datalist id="ai-models">
-            <option value="deepseek-flash" />
-            <option value="deepseek-v4-pro" />
-          </datalist>
-          <div className="field-hint">deepseek-flash 最便宜也够用；deepseek-v4-pro 更准但贵几倍</div>
-        </div>
-
-        <div className="field">
-          <label>接口地址</label>
-          <input
-            className="input mono"
-            placeholder="留空 = https://api.deepseek.com"
-            value={draft.ai.baseUrl}
-            onChange={(e) => patchAi({ baseUrl: e.target.value })}
-          />
-          <div className="field-hint">换成任何 OpenAI 兼容的服务都可以，会自动拼 /chat/completions</div>
-        </div>
-
-        <div className="banner banner-info">
-          点播放页的「AI 总结本集」时，会把片名、集名、类型、年份、演员和站点简介发给 DeepSeek，
-          用来生成这一集的剧情。不会发送播放地址，也不会在后台自动调用。
-        </div>
-
-        <div className="hstack" style={{ marginTop: 14 }}>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!dirty}
-            onClick={() => {
-              void onPatch({ ai: draft.ai }).then(() => {
-                editedRef.current = false
-              })
-            }}
-          >
-            保存设置
-          </button>
-          <button
-            type="button"
-            className="btn"
-            disabled={!dirty}
-            onClick={() => {
-              editedRef.current = false
-              setDraft(settings)
-            }}
-          >
             放弃修改
           </button>
         </div>

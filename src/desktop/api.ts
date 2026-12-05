@@ -1,8 +1,5 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import type {
-  AiFrame,
-  AiSummaryInput,
-  AiSummaryResult,
   AppInfo,
   AppSettings,
   CategoryBucket,
@@ -29,7 +26,6 @@ import type {
   TestResult,
   VodDetail
 } from '@shared/types'
-import { summarizeEpisode, summarizeEpisodeVisual } from '@services/ai'
 import {
   browseCategory,
   cancelBrowse,
@@ -364,17 +360,6 @@ export const desktopApi = {
     resetStats: async (): Promise<ParseInfo[]> => {
       await ensureBooted()
       return resetParseStats()
-    }
-  },
-
-  ai: {
-    summarize: async (input: AiSummaryInput): Promise<AiSummaryResult> => {
-      await ensureBooted()
-      return summarizeEpisode(input)
-    },
-    summarizeVisual: async (input: AiSummaryInput, frames: AiFrame[]): Promise<AiSummaryResult> => {
-      await ensureBooted()
-      return summarizeEpisodeVisual(input, frames)
     }
   }
 }

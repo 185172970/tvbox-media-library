@@ -1,6 +1,6 @@
 {
   "name": "tvbox-media-library",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "TVBox Media Library - 全平台开源媒体库与本地播放器（Windows / macOS / Web / Android / Android TV / Android 4.4）",
   "author": "185172970",
   "license": "MIT",

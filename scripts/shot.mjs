@@ -115,12 +115,6 @@ const all = [
   ['#/settings', 'settings', 900],
   [
     '#/settings',
-    'settings-ai',
-    1200,
-    `[...document.querySelectorAll('.section-title')].find((e) => e.textContent === 'AI 总结')?.closest('.section')?.scrollIntoView({ block: 'start' })`
-  ],
-  [
-    '#/settings',
     'settings-parse',
     1600,
     `[...document.querySelectorAll('.section-title')].find((e) => e.textContent === '解析接口')?.closest('.section')?.scrollIntoView({ block: 'start' })`

@@ -62,11 +62,7 @@ export const IPC = {
   parseResetStats: 'parse:reset-stats',
 
   /** 首页内容位。force=true 时忽略缓存重新拉一遍 */
-  homeSections: 'home:sections',
-
-  aiSummary: 'ai:summary',
-  /** 带上从播放器里抽出来的画面，让模型真的看一遍 */
-  aiSummaryVisual: 'ai:summary-visual'
+  homeSections: 'home:sections'
 } as const
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC]

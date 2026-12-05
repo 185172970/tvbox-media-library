@@ -78,14 +78,23 @@ test('并发设置更新保留嵌套字段，关闭时等待首次读取和写�
   try {
     const { saveSettings } = await server.ssrLoadModule(fromRoot('src/main/services/settings.ts'))
     const { flushStore } = await server.ssrLoadModule(fromRoot('src/main/services/store.ts'))
-    const savingModel = saveSettings({ ai: { model: 'test-model' } })
-    const savingPlayer = saveSettings({ playerRate: 1.5, ai: { baseUrl: 'https://ai.example.com' } })
+    const savingExternal = saveSettings({ externalPlayer: { command: '/usr/bin/mpv' } })
+    const savingPlayer = saveSettings({ playerRate: 1.5, externalPlayer: { args: ['--fs', '{url}'] } })
     const closing = flushStore()
-    loaded.resolve(JSON.stringify({ ai: { apiKey: 'local-fixture' }, window: { width: 1200 } }))
-    await Promise.all([savingModel, savingPlayer, closing])
+    loaded.resolve(JSON.stringify({
+      ai: { apiKey: 'legacy-fixture' },
+      externalPlayer: { prefer: ['mpv'] },
+      window: { width: 1200 }
+    }))
+    await Promise.all([savingExternal, savingPlayer, closing])
     assert.equal(reads, 1)
     assert.equal(writes.length, 1)
-    assert.deepEqual(writes[0].ai, { apiKey: 'local-fixture', model: 'test-model', baseUrl: 'https://ai.example.com' })
+    assert.equal('ai' in writes[0], false)
+    assert.deepEqual(writes[0].externalPlayer, {
+      command: '/usr/bin/mpv',
+      args: ['--fs', '{url}'],
+      prefer: ['mpv']
+    })
     assert.deepEqual(writes[0].window, { width: 1200, height: 900 })
     assert.equal(writes[0].playerRate, 1.5)
   } finally {

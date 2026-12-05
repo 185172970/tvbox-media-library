@@ -1729,88 +1729,6 @@
   gap: 6px;
 }
 
-/* ---------- AI 剧情总结（播放页） ---------- */
-.ai-block {
-  margin-top: var(--gap-s);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-l);
-  background: var(--bg-2);
-  padding: var(--gap-m, 14px);
-}
-
-.ai-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.ai-head-text {
-  min-width: 0;
-}
-
-.ai-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.ai-sub {
-  margin-top: 2px;
-}
-
-.ai-body {
-  margin-top: 10px;
-  font-size: 13px;
-  line-height: 1.75;
-  color: var(--text);
-}
-
-.ai-hint {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-2);
-  font-size: 12px;
-}
-
-.ai-text {
-  white-space: pre-wrap;
-  word-break: break-word;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-m, 8px);
-  padding: 10px 12px;
-}
-
-.ai-foot {
-  margin-top: 8px;
-}
-
-.ai-warn {
-  color: var(--warn);
-}
-
-/* 抽帧进度条 */
-.ai-bar {
-  margin-top: 8px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--bg-3);
-  overflow: hidden;
-}
-
-.ai-bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
-  transition: width var(--dur, 160ms) linear;
-}
-
-
 /* ==========================================================================
    完整影视筛选面板（分类浏览 + 搜索双阶段）
    ========================================================================== */
@@ -2647,13 +2565,6 @@
 
 .player-url:hover .player-url-go {
   color: var(--accent-fg);
-}
-
-.ai-block {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-l);
-  box-shadow: var(--shadow-1), var(--ring-inset);
 }
 
 /* ---------- 电视直播工作室布局 ---------- */
