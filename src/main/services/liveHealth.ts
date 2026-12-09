@@ -51,6 +51,8 @@ async function probeOne(url: string, timeout: number, header: Record<string, str
   const started = Date.now()
   try {
     const res = await nativeHttpRequest({
+      route: 'direct',
+      background: true,
       url,
       method: 'GET',
       timeoutMs: timeout * 1000,

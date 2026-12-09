@@ -221,3 +221,247 @@ test('点播预加载策略归一化与当前缓冲时长计算准确', async ()
   }
 })
 
+test('同一地址的片源代理请求与播放直连请求不会互相复用', async () => {
+  const server = await makeServer()
+  const previous = globalThis.window
+  const waiting = pending()
+  const routes = []
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: async (command, { req }) => {
+    assert.equal(command, 'native_http_request')
+    routes.push(req.route ?? 'system')
+    await waiting.promise
+    return { ok: true, status: 200, finalUrl: req.url, headers: {}, bodyBase64: '' }
+  } } }
+  try {
+    const { request } = await server.ssrLoadModule(fromRoot('src/main/services/http.ts'))
+    const url = 'https://source.example.com/shared'
+    const source = request(url)
+    const duplicate = request(url, { route: 'system' })
+    const playback = request(url, { route: 'direct' })
+    waiting.resolve()
+    await Promise.all([source, duplicate, playback])
+    assert.deepEqual(routes, ['system', 'direct'])
+  } finally {
+    globalThis.window = previous
+    await server.close()
+  }
+})
+
+test('片源详情明确限制地区时直连重试，普通错误与 POST 不切换出口', async () => {
+  const server = await makeServer()
+  const previous = globalThis.window
+  const visited = []
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: async (command, { req }) => {
+    assert.equal(command, 'native_http_request')
+    visited.push(req)
+    const ordinary = req.url.endsWith('/ordinary')
+    const success = req.route === 'direct' && req.url.endsWith('/detail')
+    return {
+      ok: success, status: success ? 200 : 404, statusText: 'Not Found', finalUrl: req.url,
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+      bodyBase64: Buffer.from(success ? '{"list":[{"vod_id":"1"}]}'
+        : ordinary ? 'Page Not Found' : '请使用中国大陆网络访问，海外无法访问').toString('base64')
+    }
+  } } }
+  try {
+    const { fetchJson, request } = await server.ssrLoadModule(fromRoot('src/main/services/http.ts'))
+    const detail = await fetchJson('https://source.example.com/detail', { header: { Referer: 'https://source.example.com/' } })
+    assert.equal(detail.list[0].vod_id, '1')
+    assert.deepEqual(visited.map((req) => req.route ?? 'system'), ['system', 'direct'])
+    assert.deepEqual(visited[1].headers, visited[0].headers)
+    assert.ok(visited[1].timeoutMs <= visited[0].timeoutMs)
+    assert.ok(Number.isInteger(visited[1].timeoutMs))
+    await assert.rejects(request('https://source.example.com/ordinary'), /HTTP 404/)
+    await assert.rejects(request('https://source.example.com/post', { method: 'POST', body: 'query=1' }), /中国大陆网络/)
+    await assert.rejects(request('https://source.example.com/blocked'), /中国大陆网络/)
+    assert.deepEqual(visited.slice(2).map((req) => [new URL(req.url).pathname, req.route ?? 'system']), [
+      ['/ordinary', 'system'], ['/post', 'system'], ['/blocked', 'system'], ['/blocked', 'direct']
+    ])
+  } finally {
+    globalThis.window = previous
+    await server.close()
+  }
+})
+
+test('播放页与跳板使用直连，海外限制的 404 保留原因与站点域名', async () => {
+  const server = await makeServer()
+  const previous = globalThis.window
+  const visited = []
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: async (command, args) => {
+    if (command === 'native_store_read') return null
+    assert.equal(command, 'native_http_request')
+    const { req } = args
+    visited.push(req)
+    const landing = req.url.endsWith('/landing')
+    return {
+      ok: !landing, status: landing ? 404 : 200, finalUrl: req.url, headers: {},
+      bodyBase64: Buffer.from(landing
+        ? '<h1>404</h1><p>请使用中国大陆网络访问，海外无法访问</p>'
+        : '<meta http-equiv="refresh" content="0;url=https://play.example.com/landing">').toString('base64')
+    }
+  } } }
+  try {
+    const { resolvePlayUrl } = await server.ssrLoadModule(fromRoot('src/main/services/parse.ts'))
+    const result = await resolvePlayUrl('https://play.example.com/watch')
+    assert.equal(result.ok, false)
+    assert.equal(visited.length, 2)
+    assert.ok(visited.every((req) => req.route === 'direct'))
+    assert.match(result.attempts[0].error, /中国大陆网络.*play\.example\.com.*Clash TUN.*DIRECT/)
+    assert.match(result.error, /中国大陆网络.*play\.example\.com/)
+  } finally {
+    globalThis.window = previous
+    await server.close()
+  }
+})
+
+test('解析接口与媒体探测的清单、HEAD、Range 和分片采样均使用播放出口', async () => {
+  const server = await makeServer()
+  const previous = globalThis.window
+  const visited = []
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: async (command, args) => {
+    if (command === 'native_store_read') {
+      return args.name === 'parses' ? JSON.stringify([
+        { name: 'Fixture', type: 1, url: 'https://parse.example.com/?url=', flags: [] }
+      ]) : null
+    }
+    if (command === 'native_store_write') return
+    assert.equal(command, 'native_http_request')
+    const { req } = args
+    visited.push(req)
+    const head = req.method === 'HEAD'
+    const text = req.url.includes('parse.example.com')
+      ? JSON.stringify({ url: 'https://cdn.example.com/video.m3u8' })
+      : req.url.endsWith('.m3u8')
+        ? '#EXTM3U\n#EXTINF:6,\nseg1.ts\n#EXT-X-ENDLIST\n'
+        : ''
+    return {
+      ok: !head, status: head ? 405 : 200, finalUrl: req.url,
+      headers: head ? {} : { 'content-range': 'bytes 0-0/1000000' },
+      bodyBase64: Buffer.from(text).toString('base64')
+    }
+  } } }
+  try {
+    const { resolvePlayUrl } = await server.ssrLoadModule(fromRoot('src/main/services/parse.ts'))
+    const { probeMedia } = await server.ssrLoadModule(fromRoot('src/main/services/mediaProbe.ts'))
+    const { flushStore } = await server.ssrLoadModule(fromRoot('src/main/services/store.ts'))
+    const resolved = await resolvePlayUrl('https://play.example.com/watch')
+    assert.equal(resolved.ok, true)
+    assert.equal(resolved.url, 'https://cdn.example.com/video.m3u8')
+    const result = await probeMedia(resolved.url)
+    assert.equal(result.ok, true)
+    assert.ok(visited.some((req) => req.url.includes('parse.example.com')))
+    assert.ok(visited.some((req) => req.method === 'HEAD'))
+    assert.ok(visited.some((req) => req.headers?.Range === 'bytes=0-0'))
+    assert.ok(visited.some((req) => req.headers?.Range === 'bytes=0-65535'))
+    assert.ok(visited.every((req) => req.route === 'direct'))
+    assert.ok(visited.filter((req) => !req.url.includes('parse.example.com') && !req.url.includes('play.example.com')).every((req) => req.background === true))
+    await flushStore()
+  } finally {
+    globalThis.window = previous
+    await server.close()
+  }
+})
+
+test('200 OK 合法 JSON 含敏感文案不误杀，直连重试失败保留地区提示且 maxBytes=0 不复用全量去重', async () => {
+  const server = await makeServer()
+  const previous = globalThis.window
+  const visited = []
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: async (command, { req }) => {
+    assert.equal(command, 'native_http_request')
+    visited.push(req)
+    if (req.url.endsWith('/json-ok')) {
+      return {
+        ok: true, status: 200, statusText: 'OK', finalUrl: req.url,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+        bodyBase64: Buffer.from(JSON.stringify({
+          code: 1,
+          list: [{ vod_id: '9', vod_content: '简介：本片仅限中国大陆地区观看，海外无法访问' }]
+        })).toString('base64')
+      }
+    }
+    if (req.url.endsWith('/retry-fail')) {
+      if (req.route === 'direct') throw new Error('Upstream has no public address')
+      return {
+        ok: false, status: 403, statusText: 'Forbidden', finalUrl: req.url,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+        bodyBase64: Buffer.from('China Mainland Only').toString('base64')
+      }
+    }
+    return {
+      ok: true, status: 200, statusText: 'OK', finalUrl: req.url,
+      headers: {}, bodyBase64: Buffer.from(req.maxBytes === 0 ? '' : 'full-body').toString('base64')
+    }
+  } } }
+  try {
+    const { fetchJson, request } = await server.ssrLoadModule(fromRoot('src/main/services/http.ts'))
+    const okData = await fetchJson('https://source.example.com/json-ok')
+    assert.equal(okData.list[0].vod_id, '9')
+    assert.equal(visited.filter((req) => req.url.endsWith('/json-ok')).length, 1)
+
+    await assert.rejects(
+      request('https://source.example.com/retry-fail'),
+      /中国大陆网络.*fake-ip-filter.*直连重试失败：Upstream has no public address/
+    )
+
+    const [headLike, full] = await Promise.all([
+      request('https://source.example.com/dedup', { maxBytes: 0 }),
+      request('https://source.example.com/dedup')
+    ])
+    assert.equal(headLike.buffer.length, 0)
+    assert.equal(Buffer.from(full.buffer).toString(), 'full-body')
+  } finally {
+    globalThis.window = previous
+    await server.close()
+  }
+})
+
+test('200 正常播放页含地区提示词仍可提取直链，海外播放页直连失败可回退系统代理', async () => {
+  const server = await makeServer()
+  const previous = globalThis.window
+  const visited = []
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: async (command, args) => {
+    if (command === 'native_store_read') return null
+    assert.equal(command, 'native_http_request')
+    const { req } = args
+    visited.push(req)
+    if (req.url.endsWith('/with-notice')) {
+      return {
+        ok: true, status: 200, finalUrl: req.url, headers: { 'content-type': 'text/html' },
+        bodyBase64: Buffer.from('<p>提示：海外无法访问请切换线路</p><script>var main="https://cdn.example.com/ok.m3u8";</script>').toString('base64')
+      }
+    }
+    if (req.url.endsWith('/overseas')) {
+      if (req.route === 'direct') throw new Error('Connection reset by peer')
+      return {
+        ok: true, status: 200, finalUrl: req.url, headers: { 'content-type': 'text/html' },
+        bodyBase64: Buffer.from('<script>var main="https://cdn.example.com/overseas.m3u8";</script>').toString('base64')
+      }
+    }
+    return {
+      ok: true, status: 200, finalUrl: req.url, headers: { 'content-type': 'text/html' },
+      bodyBase64: Buffer.from('<p>仅限中国大陆用户观看</p>').toString('base64')
+    }
+  } } }
+  try {
+    const { resolvePlayUrl } = await server.ssrLoadModule(fromRoot('src/main/services/parse.ts'))
+    const okRes = await resolvePlayUrl('https://play.example.com/with-notice')
+    assert.equal(okRes.ok, true)
+    assert.equal(okRes.url, 'https://cdn.example.com/ok.m3u8')
+
+    const overseasRes = await resolvePlayUrl('https://play.example.com/overseas')
+    assert.equal(overseasRes.ok, true)
+    assert.equal(overseasRes.url, 'https://cdn.example.com/overseas.m3u8')
+    assert.deepEqual(
+      visited.filter((req) => req.url.endsWith('/overseas')).map((req) => req.route ?? 'system'),
+      ['direct', 'system']
+    )
+
+    const blocked200 = await resolvePlayUrl('https://play.example.com/blocked-200')
+    assert.equal(blocked200.ok, false)
+    assert.match(blocked200.error, /中国大陆网络.*fake-ip-filter/)
+  } finally {
+    globalThis.window = previous
+    await server.close()
+  }
+})
+

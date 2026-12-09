@@ -55,6 +55,7 @@ test('动态取流合并并发请求、缓存短期结果、强制重取并拒�
       return { success: true, streamUrl: `https://media.example.com/live.m3u8?sign=fixture${checkouts}` }
     }
     if (command === 'native_http_request') {
+      assert.equal(args.req.route, 'direct')
       const body = promo ? `#EXTM3U\n#EXTINF:8,\nhttps://t2.live2.dpdns.org/static/${PROVIDER_STEM}.0.ts\n` : '#EXTM3U\n#EXTINF:6,\nvideo.jpeg\n'
       return { ok: true, status: 200, finalUrl: args.req.url, headers: {}, bodyBase64: Buffer.from(body).toString('base64') }
     }

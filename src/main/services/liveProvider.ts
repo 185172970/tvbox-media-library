@@ -59,7 +59,7 @@ export async function resolveLiveUrl(url: string, name = '', force = false): Pro
     let parsed: URL
     try { parsed = new URL(result.streamUrl) } catch { throw new Error('动态直播返回的直播地址无效') }
     if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) throw new Error('动态直播返回的直播协议不受支持')
-    const response = await request(parsed.toString(), { timeout: 12, maxBytes: 4096 })
+    const response = await request(parsed.toString(), { route: 'direct', timeout: 12, maxBytes: 4096 })
     const text = decodeResponse(response)
     if (isAppPromotionPlaylist(text, response.finalUrl)) throw new Error(LIVE_APP_PROMOTION_ERROR)
     const isHls = /^\s*#EXTM3U\b/i.test(text)

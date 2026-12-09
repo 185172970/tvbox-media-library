@@ -5,7 +5,7 @@ import {
   parseVideoResolutionFromBuffer,
   qualityLabelFromSize
 } from '@shared/mediaMeta'
-import { DEFAULT_UA, matchHeaderRules } from './http'
+import { DEFAULT_UA, mainlandNetworkError, matchHeaderRules } from './http'
 import { resolvePlayUrl } from './parse'
 import { getSettings } from './settings'
 import { getParsed, listSources } from './sources'
@@ -83,6 +83,8 @@ async function probeContentSize(
 ): Promise<{ ok: boolean; status?: number; bytes?: number; contentType?: string; error?: string }> {
   try {
     const head = await nativeHttpRequest({
+      route: 'direct',
+      background: true,
       url,
       method: 'HEAD',
       headers,
@@ -108,6 +110,8 @@ async function probeContentSize(
 
   try {
     const ranged = await nativeHttpRequest({
+      route: 'direct',
+      background: true,
       url,
       method: 'GET',
       headers: { ...headers, Range: 'bytes=0-0' },
@@ -143,6 +147,8 @@ async function probeTsResolution(
 ): Promise<{ width: number; height: number; codec: 'H.264' | 'H.265' } | null> {
   try {
     const res = await nativeHttpRequest({
+      route: 'direct',
+      background: true,
       url: segUrl,
       method: 'GET',
       headers: { ...headers, Range: `bytes=0-${SAMPLE_TS_BYTES - 1}` },
@@ -164,6 +170,8 @@ async function fetchTextLimited(
 ): Promise<{ ok: boolean; status?: number; text: string; contentType: string; finalUrl: string; error?: string }> {
   try {
     const res = await nativeHttpRequest({
+      route: 'direct',
+      background: true,
       url,
       method: 'GET',
       headers,
@@ -172,10 +180,17 @@ async function fetchTextLimited(
     })
     const contentType = res.headers['content-type'] ?? ''
     const finalUrl = res.finalUrl || url
-    if (!res.ok) {
-      return { ok: false, status: res.status, text: '', contentType, finalUrl, error: `HTTP ${res.status}` }
-    }
     const raw = decodeBase64Bytes(res.bodyBase64)
+    if (!res.ok) {
+      const regionError = mainlandNetworkError({
+        ok: false,
+        status: res.status,
+        finalUrl,
+        headers: res.headers,
+        buffer: raw
+      })
+      return { ok: false, status: res.status, text: '', contentType, finalUrl, error: regionError ?? `HTTP ${res.status}` }
+    }
     const text = new TextDecoder('utf-8').decode(raw)
     return { ok: true, status: res.status, text, contentType, finalUrl }
   } catch (err) {

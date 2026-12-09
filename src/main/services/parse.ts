@@ -1,5 +1,5 @@
 import type { ParseAttempt, ParseInfo, ParseItem, ParseResult, ParseStat, ParseTestResult } from '@shared/types'
-import { decodeResponse, parseLooseJson, request } from './http'
+import { decodeResponse, mainlandNetworkError, parseLooseJson, request } from './http'
 import { listSources, getParsed } from './sources'
 import { readStore, writeStore } from './store'
 
@@ -388,6 +388,32 @@ const MAX_HOPS = 3
  * 从一个地址出发，跟着跳转、逐跳找播放地址。
  * 「读播放页本身」和「问解析接口」走的是同一套逻辑，只是起点和请求头不同。
  */
+async function requestWalkHop(api: string, headers: Record<string, string>) {
+  const hopStarted = Date.now()
+  try {
+    return await request(api, {
+      timeout: PARSE_TIMEOUT,
+      header: headers,
+      route: 'direct',
+      allowHttpError: true
+    })
+  } catch (directErr) {
+    // 播放页或解析接口本身位于海外且直连超时/建连失败时，回退系统代理重试一次。
+    const remainingSec = (PARSE_TIMEOUT * 1000 - (Date.now() - hopStarted)) / 1000
+    if (remainingSec < 1) throw directErr
+    try {
+      return await request(api, {
+        timeout: remainingSec,
+        header: headers,
+        route: 'system',
+        allowHttpError: true
+      })
+    } catch {
+      throw directErr
+    }
+  }
+}
+
 async function walk(
   start: string,
   headers: Record<string, string>,
@@ -399,20 +425,31 @@ async function walk(
   try {
     for (let hop = 0; hop < MAX_HOPS; hop++) {
       const api = current
-      const res = await request(api, { timeout: PARSE_TIMEOUT, header: headers })
+      const res = await requestWalkHop(api, headers)
       const ms = Date.now() - started
+      const text = decodeResponse(res)
+      // 有些播放站用 404/403 展示地区限制；保留实际原因，避免误报地址失效。
+      if (!res.ok) {
+        const regionError = mainlandNetworkError(res, undefined, text)
+        if (regionError) throw new Error(regionError)
+        throw new Error(`HTTP ${res.status}`)
+      }
 
       // 一：自己 302 到了媒体文件
       if (res.finalUrl && res.finalUrl !== api && isDirectMedia(res.finalUrl)) {
         return { name: label, ok: true, ms, url: res.finalUrl }
       }
       // 二：从响应体里挖
-      const text = decodeResponse(res)
       const found = extractUrl(text, { requireMedia: strict })
       if (found && found !== api) return { name: label, ok: true, ms, url: found }
       // 三：这是个跳板，跟过去接着找
       const next = extractRedirect(text, res.finalUrl || api)
-      if (!next || next === api) break
+      if (!next || next === api) {
+        // 四：200 页面既无媒体地址也无跳板时，再检查是否为地区拦截页，避免误杀正常页面里的提示文案。
+        const regionError = mainlandNetworkError(res, undefined, text)
+        if (regionError) throw new Error(regionError)
+        break
+      }
       current = next
     }
     return {
@@ -517,7 +554,7 @@ export async function resolvePlayUrl(
       direct: false,
       ms: Date.now() - started,
       attempts,
-      error: '这个地址是网页而不是直链，播放页里也没找到播放地址，而配置里一条解析接口都没有'
+      error: `无法从播放页取得地址：${direct.error ?? '没有拿到可识别的播放地址'}；配置中没有可继续尝试的解析接口`
     }
   }
 

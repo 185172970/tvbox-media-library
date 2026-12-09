@@ -1,6 +1,6 @@
 [package]
 name = "tvbox-media-library"
-version = "0.1.11"
+version = "0.1.12"
 description = "TVBox Media Library - 极简影院桌面媒体库与本地播放器（Tauri 2 + Rust）"
 authors = ["185172970"]
 license = "MIT"
@@ -20,7 +20,7 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "process", "io-util"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "stream", "system-proxy"] }
 axum = "0.8"
 tempfile = "3"
 base64 = "0.22"

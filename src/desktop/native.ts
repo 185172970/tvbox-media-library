@@ -8,6 +8,10 @@ import type { AppInfo, HeaderRule, PlayerInfo } from '@shared/types'
 
 export interface NativeHttpRequest {
   url: string
+  /** 片源接口跟随系统代理；播放页和媒体探测绕过 HTTP 代理，与视频流使用相同出口。 */
+  route?: 'system' | 'direct'
+  /** 后台批量探测请求走独立并发槽位，避免阻塞前台片源浏览与播放解析。 */
+  background?: boolean
   method?: string
   headers?: Record<string, string>
   body?: string

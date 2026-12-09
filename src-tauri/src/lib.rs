@@ -21,8 +21,8 @@ use crate::players::{
     detect_players, open_in_player, OpenPlayerRequest, OpenPlayerResult, PlayerInfo,
 };
 use crate::proxy::{
-    new_signing_key, prefetch_media_url, read_limited, sign_media_link, start_proxy_server,
-    HeaderRule, PrefetchConfig, PrefetchManager, SigningKey, DEFAULT_UA,
+    direct_http_client, new_signing_key, prefetch_media_url, read_limited, sign_media_link,
+    start_proxy_server, HeaderRule, PrefetchConfig, PrefetchManager, SigningKey, DEFAULT_UA,
 };
 
 const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
@@ -36,7 +36,9 @@ async fn native_live_request(req: live_bridge::LiveBridgeRequest) -> Result<serd
 struct AppState {
     data_dir: PathBuf,
     http_client: reqwest::Client,
+    direct_client: reqwest::Client,
     http_slots: tokio::sync::Semaphore,
+    bg_http_slots: tokio::sync::Semaphore,
     allowed_configs: Arc<Mutex<HashSet<PathBuf>>>,
     proxy_port: u16,
     proxy_key: SigningKey,
@@ -45,10 +47,22 @@ struct AppState {
     header_rules: Arc<RwLock<Vec<HeaderRule>>>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum NetworkRoute {
+    #[default]
+    System,
+    Direct,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NativeHttpRequest {
     url: String,
+    #[serde(default)]
+    route: NetworkRoute,
+    #[serde(default)]
+    background: bool,
     method: Option<String>,
     headers: Option<HashMap<String, String>>,
     body: Option<String>,
@@ -139,11 +153,12 @@ async fn native_http_request(
     state: State<'_, AppState>,
     req: NativeHttpRequest,
 ) -> Result<NativeHttpResponse, String> {
-    let _permit = state
-        .http_slots
-        .acquire()
-        .await
-        .map_err(|e| e.to_string())?;
+    let _permit = if req.background {
+        state.bg_http_slots.acquire().await
+    } else {
+        state.http_slots.acquire().await
+    }
+    .map_err(|e| e.to_string())?;
     let method_str = req
         .method
         .unwrap_or_else(|| "GET".to_string())
@@ -173,8 +188,11 @@ async fn native_http_request(
     }
 
     let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(12_000).clamp(500, 120_000));
-    let mut builder = state
-        .http_client
+    let client = match req.route {
+        NetworkRoute::System => &state.http_client,
+        NetworkRoute::Direct => &state.direct_client,
+    };
+    let mut builder = client
         .request(method, &req.url)
         .headers(header_map)
         .timeout(timeout);
@@ -441,8 +459,18 @@ pub fn run() {
                 .unwrap_or_default();
             let http_client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::limited(10))
+                .connect_timeout(Duration::from_secs(10))
+                .pool_idle_timeout(Duration::from_secs(60))
+                .tcp_keepalive(Duration::from_secs(30))
                 .build()
                 .expect("failed to build reqwest client");
+            let direct_client = direct_http_client()
+                .redirect(reqwest::redirect::Policy::limited(10))
+                .connect_timeout(Duration::from_secs(10))
+                .pool_idle_timeout(Duration::from_secs(60))
+                .tcp_keepalive(Duration::from_secs(30))
+                .build()
+                .expect("failed to build direct reqwest client");
             let header_rules = Arc::new(RwLock::new(Vec::<HeaderRule>::new()));
 
             let proxy_key = new_signing_key()?;
@@ -459,7 +487,9 @@ pub fn run() {
             app.manage(AppState {
                 data_dir,
                 http_client,
-                http_slots: tokio::sync::Semaphore::new(8),
+                direct_client,
+                http_slots: tokio::sync::Semaphore::new(12),
+                bg_http_slots: tokio::sync::Semaphore::new(6),
                 allowed_configs: Arc::new(Mutex::new(allowed_configs)),
                 proxy_port,
                 proxy_key,

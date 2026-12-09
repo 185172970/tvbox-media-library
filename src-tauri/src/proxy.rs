@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Query, Request, State};
@@ -706,6 +706,80 @@ struct DnsResponse {
     answers: Vec<DnsAnswer>,
 }
 
+const DNS_CACHE_TTL: Duration = Duration::from_secs(120);
+const DNS_CACHE_MAX_ENTRIES: usize = 256;
+
+struct DnsCacheEntry {
+    expires_at: Instant,
+    addresses: Vec<SocketAddr>,
+}
+
+static FALLBACK_DNS_CACHE: LazyLock<Mutex<HashMap<String, DnsCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn dns_cache_get(
+    cache: &mut HashMap<String, DnsCacheEntry>,
+    host: &str,
+    now: Instant,
+) -> Option<Vec<SocketAddr>> {
+    let key = host.to_ascii_lowercase();
+    let expired = match cache.get(&key) {
+        Some(entry) if entry.expires_at > now => return Some(entry.addresses.clone()),
+        Some(_) => true,
+        None => false,
+    };
+    if expired {
+        cache.remove(&key);
+    }
+    None
+}
+
+fn dns_cache_put(
+    cache: &mut HashMap<String, DnsCacheEntry>,
+    host: &str,
+    addresses: Vec<SocketAddr>,
+    now: Instant,
+) {
+    if addresses.is_empty() {
+        return;
+    }
+    let key = host.to_ascii_lowercase();
+    if cache.len() >= DNS_CACHE_MAX_ENTRIES && !cache.contains_key(&key) {
+        cache.retain(|_, entry| entry.expires_at > now);
+        if cache.len() >= DNS_CACHE_MAX_ENTRIES {
+            if let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.expires_at)
+                .map(|(k, _)| k.clone())
+            {
+                cache.remove(&oldest);
+            }
+        }
+    }
+    cache.insert(
+        key,
+        DnsCacheEntry {
+            expires_at: now + DNS_CACHE_TTL,
+            addresses,
+        },
+    );
+}
+
+static ALIDNS_DOH: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
+    // Prefer a mainland DoH resolver first so domestic video CDNs return nearby mainland nodes.
+    let addresses = [
+        SocketAddr::from(([223, 5, 5, 5], 443)),
+        SocketAddr::from(([223, 6, 6, 6], 443)),
+    ];
+    reqwest::Client::builder()
+        .no_proxy()
+        .resolve_to_addrs("dns.alidns.com", &addresses)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(3))
+        .build()
+});
+
 static FALLBACK_DNS: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
     // Bootstrap at a known resolver address so the system's Fake-IP result cannot affect this query.
     let addresses = [
@@ -716,6 +790,7 @@ static FALLBACK_DNS: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLoc
         .no_proxy()
         .resolve_to_addrs("cloudflare-dns.com", &addresses)
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(2))
         .timeout(Duration::from_secs(4))
         .build()
 });
@@ -737,12 +812,18 @@ fn public_dns_answers(body: &[u8], kind: u16) -> Vec<SocketAddr> {
         .collect()
 }
 
-async fn resolve_public_dns(name: &str, record: &str, kind: u16) -> Vec<SocketAddr> {
-    let Ok(client) = FALLBACK_DNS.as_ref() else {
+async fn query_doh(
+    client: &Result<reqwest::Client, reqwest::Error>,
+    endpoint: &str,
+    name: &str,
+    record: &str,
+    kind: u16,
+) -> Vec<SocketAddr> {
+    let Ok(client) = client.as_ref() else {
         return Vec::new();
     };
     let Ok(response) = client
-        .get("https://cloudflare-dns.com/dns-query")
+        .get(endpoint)
         .query(&[("name", name), ("type", record)])
         .header("accept", "application/dns-json")
         .send()
@@ -755,6 +836,56 @@ async fn resolve_public_dns(name: &str, record: &str, kind: u16) -> Vec<SocketAd
         return Vec::new();
     };
     public_dns_answers(&body, kind)
+}
+
+async fn resolve_public_dns_all(name: &str) -> Vec<SocketAddr> {
+    {
+        let mut cache = FALLBACK_DNS_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = dns_cache_get(&mut cache, name, Instant::now()) {
+            return cached;
+        }
+    }
+    let (ali_v4, ali_v6) = tokio::join!(
+        query_doh(&ALIDNS_DOH, "https://dns.alidns.com/resolve", name, "A", 1),
+        query_doh(
+            &ALIDNS_DOH,
+            "https://dns.alidns.com/resolve",
+            name,
+            "AAAA",
+            28
+        ),
+    );
+    let mut addresses = ali_v4;
+    addresses.extend(ali_v6);
+    if addresses.is_empty() {
+        let (cf_v4, cf_v6) = tokio::join!(
+            query_doh(
+                &FALLBACK_DNS,
+                "https://cloudflare-dns.com/dns-query",
+                name,
+                "A",
+                1
+            ),
+            query_doh(
+                &FALLBACK_DNS,
+                "https://cloudflare-dns.com/dns-query",
+                name,
+                "AAAA",
+                28
+            ),
+        );
+        addresses.extend(cf_v4);
+        addresses.extend(cf_v6);
+    }
+    if !addresses.is_empty() {
+        let mut cache = FALLBACK_DNS_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        dns_cache_put(&mut cache, name, addresses.clone(), Instant::now());
+    }
+    addresses
 }
 
 struct PublicDns;
@@ -771,12 +902,7 @@ impl reqwest::dns::Resolve for PublicDns {
             // Only the IPv4 / IPv6 benchmarking ranges used by Fake-IP DNS trigger fallback.
             // The media connection uses the vetted public answer, never a synthetic address.
             if addresses.is_empty() && needs_public_dns_fallback(&system) {
-                let (ipv4, ipv6) = tokio::join!(
-                    resolve_public_dns(name.as_str(), "A", 1),
-                    resolve_public_dns(name.as_str(), "AAAA", 28),
-                );
-                addresses.extend(ipv4);
-                addresses.extend(ipv6);
+                addresses = resolve_public_dns_all(name.as_str()).await;
             }
             if addresses.is_empty() {
                 return Err(std::io::Error::other("Upstream has no public address").into());
@@ -969,16 +1095,33 @@ fn rewrite_m3u8(
     rewrite_m3u8_with_segments(body, base, port, key, referer).map(|p| p.text)
 }
 
+fn parse_stream_bandwidth(line: &str) -> u64 {
+    let attrs = line.split_once(':').map(|(_, rest)| rest).unwrap_or(line);
+    for part in attrs.split(',') {
+        let part = part.trim();
+        if let Some(value) = part
+            .strip_prefix("BANDWIDTH=")
+            .or_else(|| part.strip_prefix("bandwidth="))
+        {
+            if let Ok(bw) = value.trim().parse::<u64>() {
+                return bw;
+            }
+        }
+    }
+    0
+}
+
 fn extract_m3u8_targets(
     body: &str,
     base: &Url,
     referer: Option<&str>,
 ) -> (bool, bool, Vec<CacheKey>) {
-    let mut entries = Vec::new();
+    let mut entries: Vec<(u64, CacheKey)> = Vec::new();
     let mut has_endlist = false;
     let mut has_vod_type = false;
     let mut has_extinf = false;
     let mut is_master = false;
+    let mut pending_bandwidth: u64 = 0;
 
     for line in body.lines() {
         let trimmed = line.trim();
@@ -994,17 +1137,23 @@ fn extract_m3u8_targets(
                 has_extinf = true;
             } else if trimmed.starts_with("#EXT-X-STREAM-INF") {
                 is_master = true;
+                pending_bandwidth = parse_stream_bandwidth(trimmed);
             }
             continue;
         }
         if let Some((url, effective_ref)) = resolve_playlist_entry(base, trimmed, referer) {
-            entries.push((url.to_string(), effective_ref));
+            entries.push((pending_bandwidth, (url.to_string(), effective_ref)));
         }
+        pending_bandwidth = 0;
     }
+    if is_master {
+        entries.sort_by(|a, b| b.0.cmp(&a.0));
+    }
+    let keys: Vec<CacheKey> = entries.into_iter().map(|(_, key)| key).collect();
     let is_vod = !is_master
         && has_extinf
-        && (has_endlist || has_vod_type || entries.len() >= VOD_SEGMENT_HEURISTIC);
-    (is_master, is_vod, entries)
+        && (has_endlist || has_vod_type || keys.len() >= VOD_SEGMENT_HEURISTIC);
+    (is_master, is_vod, keys)
 }
 
 pub async fn read_limited(
@@ -1023,7 +1172,13 @@ pub async fn read_limited(
     {
         return Err(format!("响应超过 {} 字节上限", limit));
     }
-    while let Some(chunk) = response.chunk().await.map_err(|err| err.to_string())? {
+    while let Some(chunk) = response.chunk().await.map_err(|err| {
+        if err.is_timeout() {
+            "Request timeout while reading body".to_string()
+        } else {
+            err.to_string()
+        }
+    })? {
         let remaining = limit - body.len();
         if !truncate && chunk.len() > remaining {
             return Err(format!("响应超过 {} 字节上限", limit));
@@ -1034,6 +1189,39 @@ pub async fn read_limited(
         }
     }
     Ok(body)
+}
+
+fn apply_header_rules(
+    headers: &mut HeaderMap,
+    target: &Url,
+    rules: &Arc<RwLock<Vec<HeaderRule>>>,
+) {
+    let matched = {
+        let guard = rules.read().unwrap_or_else(|e| e.into_inner());
+        match_header_rules(target.as_str(), &guard)
+    };
+    for (k, v) in matched {
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(&v),
+        ) {
+            if !matches!(
+                name.as_str(),
+                "host"
+                    | "connection"
+                    | "content-length"
+                    | "transfer-encoding"
+                    | "upgrade"
+                    | "te"
+                    | "trailer"
+                    | "keep-alive"
+                    | "expect"
+            ) && !name.as_str().starts_with("proxy-")
+            {
+                headers.insert(name, val);
+            }
+        }
+    }
 }
 
 async fn fetch_upstream(
@@ -1060,32 +1248,7 @@ async fn fetch_upstream(
         }
     }
 
-    let matched = {
-        let guard = rules.read().unwrap_or_else(|e| e.into_inner());
-        match_header_rules(initial_target.as_str(), &guard)
-    };
-    for (k, v) in matched {
-        if let (Ok(name), Ok(val)) = (
-            HeaderName::from_bytes(k.as_bytes()),
-            HeaderValue::from_str(&v),
-        ) {
-            if !matches!(
-                name.as_str(),
-                "host"
-                    | "connection"
-                    | "content-length"
-                    | "transfer-encoding"
-                    | "upgrade"
-                    | "te"
-                    | "trailer"
-                    | "keep-alive"
-                    | "expect"
-            ) && !name.as_str().starts_with("proxy-")
-            {
-                outbound.insert(name, val);
-            }
-        }
-    }
+    apply_header_rules(&mut outbound, initial_target, rules);
 
     if let Some(range) = range {
         outbound.insert(HeaderName::from_static("range"), range.clone());
@@ -1098,11 +1261,19 @@ async fn fetch_upstream(
         let headers = if same_origin {
             outbound.clone()
         } else {
-            // Keep the transport headers but never send source credentials to a new origin.
+            // Keep transport headers and target-matched rules without leaking source credentials.
             let mut safe = HeaderMap::new();
-            safe.insert("user-agent", HeaderValue::from_static(DEFAULT_UA));
+            safe.insert(
+                HeaderName::from_static("user-agent"),
+                HeaderValue::from_static(DEFAULT_UA),
+            );
+            safe.insert(
+                HeaderName::from_static("accept"),
+                HeaderValue::from_static("*/*"),
+            );
+            apply_header_rules(&mut safe, &target, rules);
             if let Some(range) = range {
-                safe.insert("range", range.clone());
+                safe.insert(HeaderName::from_static("range"), range.clone());
             }
             safe
         };
@@ -1449,11 +1620,17 @@ pub async fn start_proxy_server(
     })
 }
 
-fn proxy_client() -> reqwest::ClientBuilder {
+/// Playback pages, media probes and streaming share a direct connection and public DNS policy.
+/// This bypasses HTTP proxies; OS-level TUN routing still requires Clash DIRECT rules.
+pub fn direct_http_client() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .dns_resolver(Arc::new(PublicDns))
+}
+
+fn proxy_client() -> reqwest::ClientBuilder {
+    direct_http_client()
+        .redirect(reqwest::redirect::Policy::none())
         .pool_max_idle_per_host(6)
         .pool_idle_timeout(Duration::from_secs(60))
         .tcp_keepalive(Duration::from_secs(30))
@@ -1854,5 +2031,43 @@ mod tests {
         ));
         assert!(out
             .contains("http://127.0.0.1:9999/proxy?url=https%3A%2F%2Fcdn.example.com%2Fseg002.ts"));
+    }
+
+    #[test]
+    fn fallback_dns_cache_hits_expires_and_normalizes_host_case() {
+        let mut cache = HashMap::new();
+        let now = Instant::now();
+        let addr = vec![SocketAddr::from(([1, 2, 3, 4], 0))];
+        dns_cache_put(&mut cache, "CDN.Example.COM", addr.clone(), now);
+        assert_eq!(
+            dns_cache_get(&mut cache, "cdn.example.com", now + Duration::from_secs(10)),
+            Some(addr)
+        );
+        assert_eq!(
+            dns_cache_get(
+                &mut cache,
+                "cdn.example.com",
+                now + DNS_CACHE_TTL + Duration::from_secs(1),
+            ),
+            None
+        );
+        assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn master_playlist_prefetch_picks_highest_bandwidth_variant() {
+        let m3u8 = concat!(
+            "#EXTM3U\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720\n",
+            "720p/index.m3u8\n",
+            "#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=3200000,RESOLUTION=1920x1080\n",
+            "1080p/index.m3u8\n",
+        );
+        let base = Url::parse("https://cdn.example.com/vod/master.m3u8").unwrap();
+        let (is_master, is_vod, entries) = extract_m3u8_targets(m3u8, &base, None);
+        assert!(is_master);
+        assert!(!is_vod);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, "https://cdn.example.com/vod/1080p/index.m3u8");
     }
 }

@@ -9,6 +9,10 @@ export const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
 
 export interface RequestOptions {
+  /** 默认跟随系统代理；播放请求显式直连，避免解析与视频流的出口不同。 */
+  route?: 'system' | 'direct'
+  /** 后台批量探测走独立并发槽位，避免阻塞前台请求 */
+  background?: boolean
   /** 站点级 / 全局规则合并后的请求头 */
   header?: Record<string, string>
   timeout?: number
@@ -53,11 +57,74 @@ function detectEncoding(buffer: Uint8Array, contentType: string, forced?: string
 
 const inflightGet = new Map<string, Promise<RawResponse>>()
 
+const REGION_BLOCK_RE =
+  /请使用中国大陆网络访问|海外无法访问|仅限中国大陆(?:地区)?(?:用户|网络)?(?:访问|观看|播放)|仅支持中国大陆(?:地区)?|仅限国内(?:用户|网络)?(?:访问|观看|播放)|不支持海外(?:用户|网络)?(?:访问|观看|IP)|境外\s*IP|当前地区(?:暂)?不支持|无法在您所在地区(?:访问|观看|播放)|China\s+Mainland\s+Only|not\s+available\s+in\s+your\s+(?:region|country)/i
+
+function safeHostname(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname || rawUrl
+  } catch {
+    return rawUrl
+  }
+}
+
+function formatTimeoutSeconds(timeoutMs: number): string {
+  const sec = timeoutMs / 1000
+  return Number.isInteger(sec) ? String(sec) : sec.toFixed(1).replace(/\.0$/, '')
+}
+
+function serializeHeaders(header?: Record<string, string>): string {
+  if (!header) return '{}'
+  const sorted: Record<string, string> = {}
+  for (const key of Object.keys(header).sort()) {
+    sorted[key] = header[key]
+  }
+  return JSON.stringify(sorted)
+}
+
+/**
+ * 部分站点以 200/403/404/451 返回地区拦截页，不能仅凭状态码判定地址失效。
+ * 对 2xx 合法 JSON / 媒体清单 / 大体积正文做放行，避免影片简介含相关字样时误判。
+ */
+export function mainlandNetworkError(
+  res: RawResponse,
+  encoding?: string,
+  decodedText?: string
+): string | undefined {
+  const contentType = (res.headers['content-type'] ?? '').toLowerCase()
+  if (
+    res.ok &&
+    (/application\/json|mpegurl|^(?:video|audio|image)\/|octet-stream/.test(contentType) ||
+      res.buffer.byteLength > 128 * 1024)
+  ) {
+    return undefined
+  }
+  const text =
+    decodedText !== undefined
+      ? decodedText.slice(0, 64 * 1024)
+      : decodeResponse({ ...res, buffer: res.buffer.subarray(0, 64 * 1024) }, encoding)
+  if (res.ok) {
+    const trimmed = text.replace(/^\uFEFF/, '').trimStart()
+    if (/^#EXTM3U\b/i.test(trimmed)) return undefined
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        JSON.parse(trimmed)
+        return undefined
+      } catch {
+        // 不是完整合法 JSON，继续检查是否为拦截页
+      }
+    }
+  }
+  if (!REGION_BLOCK_RE.test(text)) return undefined
+  const host = safeHostname(res.finalUrl)
+  return `站点要求中国大陆网络（${host}）。若已开启 Clash TUN，请将该域名设为 DIRECT 并加入 fake-ip-filter，或关闭 TUN 仅开系统代理后重试。`
+}
+
 export async function request(url: string, options: RequestOptions = {}): Promise<RawResponse> {
   const method = (options.method ?? 'GET').toUpperCase()
   const dedupKey =
-    method === 'GET' && !options.body && !options.maxBytes
-      ? `${url}::${JSON.stringify(options.header ?? {})}::${options.allowHttpError ? 1 : 0}`
+    method === 'GET' && !options.body && options.maxBytes === undefined
+      ? `${url}::${options.route ?? 'system'}::${options.background ? 1 : 0}::${serializeHeaders(options.header)}::${options.allowHttpError ? 1 : 0}`
       : ''
   if (dedupKey) {
     const existing = inflightGet.get(dedupKey)
@@ -75,41 +142,65 @@ export async function request(url: string, options: RequestOptions = {}): Promis
 }
 
 async function executeRequest(url: string, options: RequestOptions, method: string): Promise<RawResponse> {
-  const timeoutMs = (options.timeout ?? 12) * 1000
+  const timeoutMs = Math.round((options.timeout ?? 12) * 1000)
+  const started = Date.now()
+  const headers: Record<string, string> = {
+    'User-Agent': DEFAULT_UA,
+    Accept: '*/*',
+    ...(options.header ?? {})
+  }
+  const body =
+    options.body instanceof URLSearchParams ? options.body.toString() : options.body
+  let res: Awaited<ReturnType<typeof nativeHttpRequest>>
   try {
-    const headers: Record<string, string> = {
-      'User-Agent': DEFAULT_UA,
-      Accept: '*/*',
-      ...(options.header ?? {})
-    }
-    const body =
-      options.body instanceof URLSearchParams ? options.body.toString() : options.body
-    const res = await nativeHttpRequest({
+    res = await nativeHttpRequest({
       url,
+      route: options.route,
+      background: options.background,
       method,
       headers,
       body,
       timeoutMs,
       maxBytes: options.maxBytes
     })
-    const buffer = decodeBase64Bytes(res.bodyBase64)
-    if (!res.ok && !options.allowHttpError) {
-      throw new Error(`HTTP ${res.status} ${res.statusText}`.trim())
-    }
-    return {
-      ok: res.ok,
-      status: res.status,
-      finalUrl: res.finalUrl || url,
-      headers: res.headers,
-      buffer
-    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     if (/timed out|timeout|AbortError/i.test(msg)) {
-      throw new Error(`请求超时（${timeoutMs / 1000}s）`)
+      throw new Error(`请求超时（${formatTimeoutSeconds(timeoutMs)}s）`)
     }
     throw new Error(msg || '网络请求失败')
   }
+  const response: RawResponse = {
+    ok: res.ok,
+    status: res.status,
+    finalUrl: res.finalUrl || url,
+    headers: res.headers,
+    buffer: decodeBase64Bytes(res.bodyBase64)
+  }
+  const regionError = mainlandNetworkError(response, options.encoding)
+  // 片源详情也可能单独限制地区；只对明确拦截页的无请求体 GET 直连重试一次。
+  // 不对普通 404、连接失败或有副作用的请求切换出口，也不超过原请求时限。
+  if (regionError && options.route !== 'direct' && method === 'GET' && !body) {
+    const remainingMs = timeoutMs - (Date.now() - started)
+    if (remainingMs >= 500) {
+      try {
+        return await executeRequest(
+          url,
+          { ...options, route: 'direct', timeout: remainingMs / 1000 },
+          method
+        )
+      } catch (retryErr) {
+        const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr)
+        if (retryMsg.includes('中国大陆网络')) throw new Error(retryMsg)
+        throw new Error(`${regionError}（直连重试失败：${retryMsg}）`)
+      }
+    }
+  }
+  if (!options.allowHttpError) {
+    if (regionError) throw new Error(regionError)
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`.trim())
+  }
+  return response
 }
 
 export async function fetchText(url: string, options: RequestOptions = {}): Promise<string> {
