@@ -112,9 +112,7 @@ let bootPromise: Promise<void> | null = null
 function ensureBooted(): Promise<void> {
   if (!bootPromise) {
     bootPromise = (async () => {
-      await initNativeProxy()
-      await hydrate()
-      const settings = await getSettings()
+      const [settings] = await Promise.all([getSettings(), initNativeProxy(), hydrate()])
       await syncPrefetchConfig(settings.preloadMode)
     })()
   }

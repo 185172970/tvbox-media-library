@@ -335,20 +335,25 @@ export function episodeQueue(
   headerRules: HeaderRule[] = []
 ): ActiveMedia[] {
   const normalize = (name: string) => name.normalize('NFKC').trim().toLowerCase()
-  const nameCounts = new Map<string, number>()
-  for (const episode of preferred.episodes) {
-    const name = normalize(episode.name)
-    nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1)
+  // 只有同一线路内名字唯一的剧集才能跨线匹配，重复名用 null 标出。
+  const indexEpisodes = (line: Line) => {
+    const entries = new Map<string, string | null>()
+    for (const episode of line.episodes) {
+      const name = normalize(episode.name)
+      entries.set(name, entries.has(name) ? null : episode.url)
+    }
+    return entries
   }
+  const byLine = lines.map(indexEpisodes)
+  const selected = byLine[lines.indexOf(preferred)] ?? indexEpisodes(preferred)
   return preferred.episodes.map((episode) => {
     const name = normalize(episode.name)
     const urls = new Set<string>()
-    const duplicate = nameCounts.get(name) !== 1
+    const duplicate = selected.get(name) === null
     if (!duplicate) {
-      for (const line of lines) {
-        if (line === preferred) continue
-        const matches = line.episodes.filter((candidate) => normalize(candidate.name) === name)
-        if (matches.length === 1 && matches[0].url !== episode.url) urls.add(matches[0].url)
+      for (const entries of byLine) {
+        const url = entries.get(name)
+        if (url && url !== episode.url) urls.add(url)
       }
     }
     const key = duplicate
@@ -366,6 +371,23 @@ export function episodeQueue(
       alternatives: [...urls],
       ...(Object.keys(mergedHeaders).length ? { headers: mergedHeaders } : {})
     }
+  })
+}
+
+/** 按 episodeQueue 的剧集键取出原始影片标识，兼容历史版本的独立记录。 */
+export function recentSeries(history: ActiveMedia[]): ActiveMedia[] {
+  const seen = new Set<string>()
+  return history.filter((item) => {
+    let id = item.key
+    try {
+      const parts: unknown = JSON.parse(item.key)
+      if (Array.isArray(parts) && parts.length >= 3 && typeof parts[0] === 'string') id = parts[0]
+    } catch {
+      // 旧版或原生记录的 key 可能是普通字符串。
+    }
+    if (seen.has(id)) return false
+    seen.add(id)
+    return true
   })
 }
 
@@ -632,45 +654,63 @@ export async function mediaDetails(site: Site, item: Media, signal?: AbortSignal
   return (await mediaDetailsFull(site, item, signal)).lines
 }
 
-export async function loadChannels(sources: Source[], signal?: AbortSignal) {
+export interface ChannelResult {
+  channels: Channel[]
+  epgUrls: string[]
+  errors: string[]
+}
+
+export async function loadChannels(
+  sources: Source[],
+  signal?: AbortSignal,
+  onUpdate?: (result: ChannelResult) => void
+): Promise<ChannelResult> {
   const dynamicSupported = typeof window !== 'undefined' && window.TVBoxNative?.supportsDynamicLive?.() === true
-  const feeds = sources.flatMap((source) => source.playlists).filter((feed) => dynamicSupported || !isDynamicLiveCatalog(feed.url))
+  const feeds = [...new Map(sources.flatMap((source) => source.playlists)
+    .filter((feed) => dynamicSupported || !isDynamicLiveCatalog(feed.url))
+    .map((feed) => [feed.url, feed])).values()]
   let dynamicCatalog: RawChannel[] | undefined
   const epgSet = new Set<string>()
   for (const source of sources) {
     for (const u of source.epgUrls ?? []) if (u.trim()) epgSet.add(u.trim())
     for (const p of source.playlists) if (p.epg?.trim()) epgSet.add(p.epg.trim())
   }
-  const results = await Promise.allSettled(
-    feeds.map(async ({ name, url }) => {
+  const local = sources.flatMap((source) => source.channels.map((channel) => ({ ...channel })))
+  const parts = new Array<Channel[]>(feeds.length)
+  const errors: string[] = []
+  // 快源可先进入播放，最终按订阅顺序合并，避免让最慢的请求决定首屏时间。
+  const publish = () => {
+    if (!onUpdate || signal?.aborted) return
+    const available = local.concat(parts.flat())
+    if (available.length) onUpdate({ channels: available, epgUrls: [...epgSet], errors: [...errors] })
+  }
+  if (feeds.length && local.length) publish()
+  await Promise.all(feeds.map(async ({ name, url }, index) => {
+    try {
       const dynamic = isDynamicLiveCatalog(url)
       const document = await readSource(url, signal, dynamic ? 25000 : 12000)
+      if (signal?.aborted) return
       const parsed = dynamic ? { channels: parseDynamicLiveCatalog(JSON.parse(document.text)), epgUrls: [] as string[] }
         : parseChannelsWithEpg(document.text, document.url, name)
       if (dynamic) dynamicCatalog = parsed.channels
-      if (!parsed.channels.length) throw new Error(`「${name}」没有可用线路。`)
-      return parsed
-    })
-  )
-  const channels = sources.flatMap((source) => source.channels.map((channel) => ({ ...channel })))
-  const errors: string[] = []
-  results.forEach((result, index) => {
-    if (result.status === 'fulfilled') {
-      channels.push(...result.value.channels)
-      for (const u of result.value.epgUrls) epgSet.add(u)
-    } else {
-      errors.push(`${feeds[index].name}：${result.reason instanceof Error ? result.reason.message : '读取失败。'}`)
+      if (!parsed.channels.length) throw new Error('没有可用线路。')
+      parts[index] = parsed.channels
+      for (const u of parsed.epgUrls) epgSet.add(u)
+      if (feeds.length > 1) publish()
+    } catch (error) {
+      if (!signal?.aborted) errors.push(`${name}：${error instanceof Error ? error.message : '读取失败。'}`)
     }
-  })
-  if (dynamicSupported && channels.some((channel) => dynamicChannelId(channel.url))) {
+  }))
+  const channels = local.concat(parts.flat())
+  if (!signal?.aborted && dynamicSupported && channels.some((channel) => dynamicChannelId(channel.url))) {
     try {
       if (!dynamicCatalog) {
         const document = await readSource(DYNAMIC_LIVE_CATALOG_URL, signal, 25000)
         dynamicCatalog = parseDynamicLiveCatalog(JSON.parse(document.text))
       }
-      for (const channel of channels) {
+      for (const [index, channel] of channels.entries()) {
         const matched = matchDynamicLiveChannel(channel.url, channel.name, dynamicCatalog)
-        if (matched) channel.url = matched.url
+        if (matched) channels[index] = { ...channel, url: matched.url }
       }
     } catch (error) {
       if (signal?.aborted) throw error
@@ -911,6 +951,7 @@ export function rememberBaseline(site: Site, typeId: string, items: Media[], tot
 
 // ---------- Web 端 EPG 查询与缓存 ----------
 
+let cacheDay = ''
 const epgCache = new Map<string, EpgProgram[]>()
 const xmltvCache = new Map<string, XmltvIndex>()
 
@@ -921,6 +962,11 @@ export async function loadChannelEpg(
 ): Promise<EpgProgram[]> {
   if (!epgUrls.length || signal?.aborted) return []
   const date = todayDateString()
+  if (date !== cacheDay) {
+    epgCache.clear()
+    xmltvCache.clear()
+    cacheDay = date
+  }
   const normKey = JSON.stringify([date, epgUrls, channel.tvgId, channel.tvgName, channel.title])
   const hit = epgCache.get(normKey)
   if (hit) return hit
@@ -1059,7 +1105,7 @@ export async function loadHomeSectionsWeb(
     }
   }
 
-  const sig = plans.map((p) => p.key).join('|')
+  const sig = JSON.stringify(plans.map((p) => [p.key, p.title, p.site.api, p.site.name]))
   if (!force && webHomeCache && webHomeCache.sig === sig) {
     const limit = webHomeCache.sections.some((s) => s.error) ? HOME_ERROR_TTL : HOME_CACHE_TTL
     if (Date.now() - webHomeCache.at < limit) {

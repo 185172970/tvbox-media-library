@@ -72,19 +72,25 @@ export function dynamicNameKey(name: string): string {
     .replace(/[\s·•._+\-]/g, '').replace(/台$/, '').toLowerCase()
 }
 
-/** Prefer an exact current ID; name matching also handles stale IDs in third party lists. */
+// 目录在 TTL 内只读。同一份目录跨频道复用索引，保留同名频道的首选顺序。
+const indexes = new WeakMap<RawChannel[], { ids: Map<string, RawChannel>; names: Map<string, RawChannel> }>()
+
 export function matchDynamicLiveChannel(url: string, name: string, catalog: RawChannel[]): RawChannel | undefined {
   const id = dynamicChannelId(url)
   if (!id) return undefined
-  const exact = catalog.find((ch) => dynamicChannelId(ch.url) === id)
-  if (exact) return exact
-  const key = dynamicNameKey(name)
-  if (key) {
-    const matches = catalog.filter((ch) => dynamicNameKey(ch.name) === key)
-    // Catalog order puts the primary channel before its backup feed.
-    if (matches.length) return matches[0]
+  let index = indexes.get(catalog)
+  if (!index) {
+    const ids = new Map<string, RawChannel>()
+    const names = new Map<string, RawChannel>()
+    for (const channel of catalog) {
+      const channelId = dynamicChannelId(channel.url)
+      const key = dynamicNameKey(channel.name)
+      if (channelId && !ids.has(channelId)) ids.set(channelId, channel)
+      if (key && !names.has(key)) names.set(key, channel)
+    }
+    index = { ids, names }
+    indexes.set(catalog, index)
   }
-  // This historical URL was verified in the supplied app, including its new ID.
-  if (id === 'n5ca63a3a') return catalog.find((ch) => dynamicChannelId(ch.url) === 'n88aa83')
-  return undefined
+  return index.ids.get(id) ?? index.names.get(dynamicNameKey(name))
+    ?? (id === 'n5ca63a3a' ? index.ids.get('n88aa83') : undefined)
 }

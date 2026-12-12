@@ -9,15 +9,7 @@ export function relativeTime(ts: number): string {
   return new Date(ts).toLocaleDateString('zh-CN')
 }
 
-/** 秒数转时钟：95 → 1:35，1387 → 23:07，4000 → 1:06:40 */
-export function formatClock(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds))
-  const m = Math.floor(s / 60)
-  const h = Math.floor(m / 60)
-  const mm = String(m % 60).padStart(2, '0')
-  const ss = String(s % 60).padStart(2, '0')
-  return h > 0 ? `${h}:${mm}:${ss}` : `${m}:${ss}`
-}
+export { formatClock } from '@shared/mediaMeta'
 
 /** 观看进度百分比；时长未知（直播、或者还没读出时长）时返回 null，界面上就不画进度 */
 export function watchPercent(item: { position: number; duration: number }): number | null {

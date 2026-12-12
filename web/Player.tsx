@@ -2,16 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { findCurrentProgram } from '../src/shared/epg'
 import type { EpgProgram } from '../src/shared/epg'
 import {
-  getBufferedAheadSeconds,
+  PRELOAD_MODE_LIST,
   normalizePreloadMode,
   resolvePreloadProfile
 } from '../src/shared/preload'
 import type { PreloadMode } from '../src/shared/types'
+import { usePlayback } from './usePlayback'
 import { loadChannelEpg } from './media'
 import type { ActiveMedia } from './media'
 
 const PRELOAD_STORAGE_KEY = 'tvbox:preloadMode'
-const PRELOAD_MODES: PreloadMode[] = ['standard', 'balanced', 'aggressive']
+const PRELOAD_MODES = PRELOAD_MODE_LIST.map((item) => item.mode)
 
 function readStoredPreloadMode(): PreloadMode {
   try {
@@ -21,27 +22,14 @@ function readStoredPreloadMode(): PreloadMode {
   }
 }
 
-function playbackKey(media: ActiveMedia) {
-  return `tvbox:position:${media.key}`
-}
-
-export function position(media: ActiveMedia): number {
-  if (media.live) return 0
-  try {
-    const seconds = Number(localStorage.getItem(playbackKey(media)))
-    return Number.isFinite(seconds) && seconds > 0 ? seconds : 0
-  } catch {
-    return 0
-  }
-}
-
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2]
+const EMPTY_EPG: string[] = []
 
 export function Player({
   media,
   queue = [media],
   initialIndex = 0,
-  epgUrls = [],
+  epgUrls = EMPTY_EPG,
   close,
   tv,
   onRecord
@@ -58,12 +46,7 @@ export function Player({
   const [index, setIndex] = useState(() => Math.max(0, Math.min(list.length - 1, initialIndex)))
   const [lineIndex, setLineIndex] = useState(0)
   const [speed, setSpeed] = useState(1)
-  const speedRef = useRef(1)
   const [preloadMode, setPreloadMode] = useState<PreloadMode>(() => readStoredPreloadMode())
-  const preloadModeRef = useRef<PreloadMode>(preloadMode)
-  const [bufferedAheadSec, setBufferedAheadSec] = useState(0)
-  const [error, setError] = useState('')
-  const [paused, setPaused] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [osdVisible, setOsdVisible] = useState(true)
   const [digits, setDigits] = useState('')
@@ -73,9 +56,8 @@ export function Player({
   const [previewChannel, setPreviewChannel] = useState<ActiveMedia | null>(null)
   const [previewEpg, setPreviewEpg] = useState<EpgProgram[]>([])
 
-  const videoRef = useRef<HTMLVideoElement>(null)
-  const hlsRef = useRef<import('hls.js').default | null>(null)
-  const closeRef = useRef<HTMLButtonElement>(null)
+  const drawerRef = useRef<HTMLDivElement>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
   const osdTimerRef = useRef<number | null>(null)
   const digitTimerRef = useRef<number | null>(null)
 
@@ -126,7 +108,6 @@ export function Player({
         : Math.max(0, Math.min(list.length - 1, nextIndex))
       setIndex(clamped)
       setLineIndex(0)
-      setError('')
       flashOsd()
     },
     [list.length, current.live, flashOsd]
@@ -136,7 +117,6 @@ export function Player({
     (delta: number) => {
       if (allUrls.length <= 1) return
       setLineIndex((prev) => (prev + delta + allUrls.length) % allUrls.length)
-      setError('')
       flashOsd()
     },
     [allUrls.length, flashOsd]
@@ -146,9 +126,11 @@ export function Player({
   useEffect(() => {
     if (!current.live || !epgUrls.length) {
       setEpg([])
+      setEpgLoading(false)
       return
     }
     const ctrl = new AbortController()
+    setEpg([])
     setEpgLoading(true)
     void loadChannelEpg(epgUrls, current, ctrl.signal)
       .then((programs) => {
@@ -169,218 +151,36 @@ export function Player({
       return
     }
     const ctrl = new AbortController()
-    void loadChannelEpg(epgUrls, target, ctrl.signal).then((programs) => {
-      if (!ctrl.signal.aborted) setPreviewEpg(programs)
-    })
-    return () => ctrl.abort()
+    setPreviewEpg([])
+    const timer = setTimeout(() => {
+      void loadChannelEpg(epgUrls, target, ctrl.signal).then((programs) => {
+        if (!ctrl.signal.aborted) setPreviewEpg(programs)
+      })
+    }, 200)
+    return () => { clearTimeout(timer); ctrl.abort() }
   }, [drawerOpen, previewChannel, current, epg, epgUrls])
 
-  // 播放引擎（支持 HLS.js 自动故障恢复 + 自动换备用线路）
-  useEffect(() => {
-    const video = videoRef.current
-    if (!video || !activeUrl) return
-    let active = true
-    let cleanupHls: (() => void) | undefined
-    let networkRetries = 0
-    let recoverTimer: number | undefined
-    let lastBufferedWhole = -1
-    let nextWarmedUp = false
-    setError('')
-    setBufferedAheadSec(0)
-    const saved = position(current)
-    const isHls = /\.m3u8(?:$|[?#])|type=m3u8/i.test(activeUrl)
-
-    const fallbackNextLine = (reason: string) => {
-      if (!active) return
-      if (lineIndex + 1 < allUrls.length) {
-        setLineIndex((n) => n + 1)
-      } else {
-        setError(reason)
-      }
-    }
-
-    if (isHls && !video.canPlayType('application/vnd.apple.mpegurl')) {
-      void import('hls.js')
-        .then(({ default: Hls }) => {
-          if (!active) return
-          if (!Hls.isSupported()) {
-            setError('当前设备的浏览器无法播放 HLS。')
-            return
-          }
-          const profile = resolvePreloadProfile(preloadModeRef.current)
-          const hls = new Hls(
-            current.live
-              ? {
-                  enableWorker: true,
-                  lowLatencyMode: false,
-                  maxBufferLength: 20,
-                  maxMaxBufferLength: 40,
-                  backBufferLength: 10,
-                  liveSyncDurationCount: 4,
-                  liveMaxLatencyDurationCount: 10,
-                  maxBufferHole: 0.8,
-                  nudgeOffset: 0.2,
-                  nudgeMaxRetry: 5,
-                  manifestLoadingTimeOut: 15000,
-                  manifestLoadingMaxRetry: 3,
-                  fragLoadingTimeOut: 15000,
-                  fragLoadingMaxRetry: 4
-                }
-              : {
-                  enableWorker: true,
-                  lowLatencyMode: false,
-                  startFragPrefetch: true,
-                  maxBufferLength: profile.hlsMaxBufferLength,
-                  maxMaxBufferLength: profile.hlsMaxMaxBufferLength,
-                  maxBufferSize: profile.hlsMaxBufferSize,
-                  backBufferLength: profile.hlsBackBufferLength,
-                  maxBufferHole: 0.8,
-                  nudgeOffset: 0.2,
-                  nudgeMaxRetry: 5,
-                  abrEwmaDefaultEstimate: 5_000_000,
-                  manifestLoadingTimeOut: 15000,
-                  manifestLoadingMaxRetry: 4,
-                  levelLoadingTimeOut: 15000,
-                  levelLoadingMaxRetry: 4,
-                  fragLoadingTimeOut: 20000,
-                  fragLoadingMaxRetry: 6,
-                  fragLoadingRetryDelay: 800
-                }
-          )
-          hlsRef.current = hls
-          cleanupHls = () => {
-            window.clearTimeout(recoverTimer)
-            if (hlsRef.current === hls) hlsRef.current = null
-            hls.destroy()
-          }
-          hls.on(Hls.Events.FRAG_LOADED, () => {
-            networkRetries = 0
-          })
-          hls.on(Hls.Events.ERROR, (_event, data) => {
-            if (!data.fatal) return
-            if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 3) {
-              networkRetries++
-              window.clearTimeout(recoverTimer)
-              recoverTimer = window.setTimeout(() => hls.startLoad(), 400 * networkRetries)
-              return
-            }
-            if (data.type === Hls.ErrorTypes.MEDIA_ERROR && networkRetries < 3) {
-              networkRetries++
-              hls.recoverMediaError()
-              return
-            }
-            fallbackNextLine(current.live ? '当前频道暂时无法播放，请上下切换频道' : '当前线路暂时无法播放，可切换其他线路')
-          })
-          hls.loadSource(activeUrl)
-          hls.attachMedia(video)
-          hls.on(Hls.Events.MANIFEST_PARSED, () => {
-            if (active) void video.play().catch(() => {})
-          })
-        })
-        .catch(() => {
-          if (active) setError('无法加载 HLS 播放组件。')
-        })
-    } else {
-      video.src = activeUrl
-      void video.play().catch(() => {})
-    }
-
-    function restore() {
-      if (video && saved && Number.isFinite(video.duration) && saved < video.duration - 5) {
-        video.currentTime = saved
-      }
-      if (video) video.playbackRate = current.live ? 1 : speedRef.current
-      onRecord?.(current)
-    }
-
-    function refreshBuffered() {
-      if (!active || !video || current.live) return
-      const sec = Math.floor(getBufferedAheadSeconds(video))
-      if (sec !== lastBufferedWhole) {
-        lastBufferedWhole = sec
-        setBufferedAheadSec(sec)
-      }
-    }
-
-    function maybeWarmupNext() {
-      if (nextWarmedUp || current.live || !video || index + 1 >= list.length) return
-      if (!Number.isFinite(video.duration) || video.duration <= 60) return
-      const remaining = video.duration - video.currentTime
-      const warmupLead = resolvePreloadProfile(preloadModeRef.current).nextEpisodeWarmupSec
-      if (remaining > warmupLead) return
-      nextWarmedUp = true
-      const nextItem = list[index + 1]
-      const nextUrl = (nextItem?.url ?? '').split('|')[0]
-      if (nextUrl && /^https?:\/\//i.test(nextUrl) && /\.m3u8(?:$|[?#])|type=m3u8/i.test(nextUrl)) {
-        void fetch(nextUrl, { mode: 'no-cors' }).catch(() => undefined)
-      }
-    }
-
-    let lastSave = saved
-    function record(force = false) {
-      if (!video || current.live || !Number.isFinite(video.duration) || !Number.isFinite(video.currentTime)) return
-      if (!force && Math.abs(lastSave - video.currentTime) < 5) return
-      lastSave = video.currentTime
-      try {
-        localStorage.setItem(playbackKey(current), String(video.ended ? 0 : lastSave))
-      } catch {
-        // ignore
-      }
-    }
-
-    const onTime = () => {
-      record()
-      refreshBuffered()
-      maybeWarmupNext()
-    }
-    const onProgress = () => refreshBuffered()
-    const onPause = () => {
-      setPaused(true)
-      record(true)
-    }
-    const onPlay = () => setPaused(false)
-    const onEnded = () => {
-      setPaused(true)
-      record(true)
-      if (!current.live && index + 1 < list.length) switchTo(index + 1)
-    }
-    const onError = () => fallbackNextLine(current.live ? '当前频道暂时无法播放，请上下切换频道' : '当前线路暂时无法播放，可切换其他线路')
-
-    video.addEventListener('loadedmetadata', restore, { once: true })
-    video.addEventListener('timeupdate', onTime)
-    video.addEventListener('progress', onProgress)
-    video.addEventListener('pause', onPause)
-    video.addEventListener('ended', onEnded)
-    video.addEventListener('play', onPlay)
-    video.addEventListener('error', onError)
-    return () => {
-      active = false
-      window.clearTimeout(recoverTimer)
-      record(true)
-      video.removeEventListener('loadedmetadata', restore)
-      video.removeEventListener('timeupdate', onTime)
-      video.removeEventListener('progress', onProgress)
-      video.removeEventListener('pause', onPause)
-      video.removeEventListener('ended', onEnded)
-      video.removeEventListener('play', onPlay)
-      video.removeEventListener('error', onError)
-      cleanupHls?.()
-      video.pause()
-      video.removeAttribute('src')
-      video.load()
-    }
-  }, [activeUrl, current, index, lineIndex, allUrls.length, list.length, onRecord, switchTo])
-
+  const { videoRef, state, error, buffered: bufferedAheadSec, toggle, retry } = usePlayback({
+    current, url: activeUrl, lineIndex, lineCount: allUrls.length, speed, mode: preloadMode,
+    next: list[index + 1], onRecord,
+    onNext: () => switchTo(index + 1),
+    onFallback: () => setLineIndex(lineIndex + 1)
+  })
+  const paused = state === 'paused' || state === 'blocked'
   useEffect(() => {
     flashOsd()
+    stageRef.current?.focus()
   }, [index, lineIndex, flashOsd])
 
-  function toggle() {
-    const video = videoRef.current
-    if (!video) return
-    if (video.paused) void video.play().catch(() => setError('播放未开始，请重试或切换线路。'))
-    else video.pause()
-  }
+  useEffect(() => {
+    if (drawerOpen) {
+      const drawer = drawerRef.current
+      const selected = drawer?.querySelector<HTMLElement>('.drawer-channels .is-active, .drawer-episodes .is-active')
+      ;(selected ?? drawer?.querySelector('button'))?.focus()
+    } else {
+      stageRef.current?.focus()
+    }
+  }, [drawerOpen])
 
   function seek(seconds: number) {
     const video = videoRef.current
@@ -392,6 +192,7 @@ export function Player({
   // TVBox 风格键盘 / 遥控器快捷键
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
@@ -399,7 +200,7 @@ export function Player({
         else close()
         return
       }
-      if (drawerOpen) return
+      if (drawerOpen || event.target instanceof HTMLButtonElement || event.target instanceof HTMLInputElement) return
 
       if (current.live && /^[0-9]$/.test(event.key) && list.length > 1) {
         event.preventDefault()
@@ -448,19 +249,19 @@ export function Player({
         }
       }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [drawerOpen, current, index, list.length, groups, close, switchTo, switchLine])
 
-  const epgState = useMemo(() => findCurrentProgram(epg), [epg])
-  const previewEpgState = useMemo(() => findCurrentProgram(previewEpg), [previewEpg])
+  const epgState = findCurrentProgram(epg)
+  const previewEpgState = findCurrentProgram(previewEpg)
 
   return (
     <div className="overlay player-fullscreen">
       <section className="player-shell" role="dialog" aria-modal="true" aria-label="播放器">
-        <div className="player-stage" onClick={() => {
+        <div className="player-stage" tabIndex={-1} ref={stageRef} onPointerMove={flashOsd} onClick={() => {
           if (drawerOpen) setDrawerOpen(false)
-          else if (current.live) flashOsd()
+          else flashOsd()
         }}>
           <video
             ref={videoRef}
@@ -473,7 +274,7 @@ export function Player({
           {digits && <div className="digit-badge" aria-live="polite">{digits}</div>}
 
           {/* 顶部返回与快捷栏 */}
-          <div className={`player-topbar${osdVisible || !current.live || error ? '' : ' is-hidden'}`}>
+          <div inert={drawerOpen} onFocus={flashOsd} className={`player-topbar${osdVisible || paused || error ? '' : ' is-hidden'}`}>
             <div className="player-title-block">
               <strong>
                 {current.live ? `${String(index + 1).padStart(2, '0')} · ` : ''}
@@ -513,24 +314,15 @@ export function Player({
                   onClick={(e) => {
                     e.stopPropagation()
                     const next = PRELOAD_MODES[(PRELOAD_MODES.indexOf(preloadMode) + 1) % PRELOAD_MODES.length]
-                    preloadModeRef.current = next
                     setPreloadMode(next)
                     try {
                       localStorage.setItem(PRELOAD_STORAGE_KEY, next)
                     } catch {
                       // ignore
                     }
-                    const hls = hlsRef.current
-                    if (hls) {
-                      const profile = resolvePreloadProfile(next)
-                      hls.config.maxBufferLength = profile.hlsMaxBufferLength
-                      hls.config.maxMaxBufferLength = profile.hlsMaxMaxBufferLength
-                      hls.config.maxBufferSize = profile.hlsMaxBufferSize
-                      hls.config.backBufferLength = profile.hlsBackBufferLength
-                    }
                   }}
                 >
-                  预加载:{resolvePreloadProfile(preloadMode).shortLabel}
+                  {resolvePreloadProfile(preloadMode).shortLabel}缓冲
                 </button>
               )}
               {!current.live && (
@@ -539,15 +331,13 @@ export function Player({
                   onClick={(e) => {
                     e.stopPropagation()
                     const next = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]
-                    speedRef.current = next
                     setSpeed(next)
-                    if (videoRef.current) videoRef.current.playbackRate = next
                   }}
                 >
                   {speed}×
                 </button>
               )}
-              <button type="button" ref={closeRef} onClick={(e) => { e.stopPropagation(); close() }}>关闭</button>
+              <button type="button" onClick={(e) => { e.stopPropagation(); close() }}>关闭</button>
             </div>
           </div>
 
@@ -595,7 +385,8 @@ export function Player({
           {/* TVBox 经典三栏直播抽屉 / 点播选集抽屉 */}
           {drawerOpen && (
             <div className="tvbox-drawer-backdrop" onClick={() => setDrawerOpen(false)}>
-              <div className="tvbox-drawer" onClick={(e) => e.stopPropagation()}>
+              <div className="tvbox-drawer" ref={drawerRef} onClick={(e) => e.stopPropagation()}>
+                <button className="drawer-close" type="button" onClick={() => setDrawerOpen(false)}>收起</button>
                 {current.live ? (
                   <>
                     <div className="drawer-col drawer-groups">
@@ -606,7 +397,7 @@ export function Player({
                             key={g.name}
                             type="button"
                             className={g.name === activeGroupName ? 'is-active' : ''}
-                            onClick={() => setDrawerGroup(g.name)}
+                            onClick={() => { setDrawerGroup(g.name); setPreviewChannel(g.items[0].item) }}
                           >
                             <span>{g.name}</span>
                             <small>{g.items.length}</small>
@@ -680,7 +471,7 @@ export function Player({
             </div>
           )}
 
-          {tv && !current.live && (
+          {tv && !current.live && !drawerOpen && (
             <div className="transport player-tv-bar" onClick={(e) => e.stopPropagation()}>
               <button type="button" onClick={() => seek(-10)}>后退 10 秒</button>
               <button type="button" className="primary" onClick={toggle}>{paused ? '播放' : '暂停'}</button>
@@ -690,9 +481,18 @@ export function Player({
             </div>
           )}
 
-          {error && (
-            <div className="player-soft-notice" role="status">
-              <span>{error}</span>
+          {!drawerOpen && (state === 'loading' || state === 'waiting') && (
+            <div className="player-soft-notice loading" role="status">
+              <span className="buffer-spinner" />
+              {state === 'loading' ? `正在连接线路 ${lineIndex + 1}…` : '正在缓冲…'}
+            </div>
+          )}
+          {!drawerOpen && (error || state === 'blocked' || (current.live && paused)) && (
+            <div className="player-soft-notice" role="status" onClick={(event) => event.stopPropagation()}>
+              {error && <span>{error}</span>}
+              <button type="button" className="primary" onClick={error ? retry : toggle}>
+                {error ? '重新播放' : '点击播放'}
+              </button>
             </div>
           )}
         </div>

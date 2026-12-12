@@ -120,6 +120,7 @@ const emptyBrowse = (): BrowseSession => ({
 type CategoriesStatus = 'idle' | 'loading' | 'loaded' | 'error'
 let categoryLoadId = 0
 let homeLoadId = 0
+const pendingDetails = new Map<string, Promise<VodDetail>>()
 
 /** 站点变更后清除目录、浏览结果与首页内容，同时丢弃正在加载的旧目录。 */
 const staleCatalog = () => {
@@ -735,9 +736,19 @@ export const useApp = create<AppState>((set, get) => ({
     const key = detailKey(siteKey, vodId)
     const cached = get().details[key]
     if (cached) return cached
-    const detail = await window.api.detail.get(siteKey, vodId)
-    set((s) => ({ details: { ...s.details, [key]: detail } }))
-    return detail
+    const pending = pendingDetails.get(key)
+    if (pending) return pending
+    const task = window.api.detail.get(siteKey, vodId)
+    pendingDetails.set(key, task)
+    try {
+      const detail = await task
+      if (pendingDetails.get(key) === task) {
+        set((s) => ({ details: { ...s.details, [key]: detail } }))
+      }
+      return detail
+    } finally {
+      if (pendingDetails.get(key) === task) pendingDetails.delete(key)
+    }
   },
 
   async loadCategories() {

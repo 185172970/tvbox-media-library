@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -163,5 +164,93 @@ test('Android 原生能力启用动态目录，普通浏览器跳过，并保留
     assert.equal(requests, 1)
   } finally {
     globalThis.window = previousWindow; globalThis.fetch = previousFetch; await server.close()
+  }
+})
+
+test('同名剧集按线路索引备用地址，重复集名不串集或覆盖历史', async () => {
+  const server = await createServer({ configFile: fromRoot('vite.web.config.ts'),
+    optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, ws: false }, appType: 'custom' })
+  try {
+    const { episodeQueue, recentSeries } = await server.ssrLoadModule(fromRoot('web/media.ts'))
+    const line = (name, names) => ({ name, episodes: names.map((label, index) =>
+      ({ name: label, index, url: 'https://media.example/' + name + '/' + index + '.mp4' })) })
+    const preferred = line('one', ['第１集', '花絮', '花絮', '预告'])
+    const other = line('two', ['花絮', ' 第1集 ', '预告', '预告'])
+    const queue = episodeQueue({ key: 'series', title: '测试' }, [preferred, other, other], preferred)
+    assert.deepEqual(queue[0].alternatives, ['https://media.example/two/1.mp4'])
+    assert.deepEqual(queue.slice(1).map((e) => e.alternatives), [[], [], []])
+    assert.notEqual(queue[1].key, queue[2].key)
+    assert.equal(queue[0].key, JSON.stringify(['series', 'one', '第１集']))
+    const copy = episodeQueue({ key: 'series', title: '测试' }, [preferred, other], { ...preferred })
+    assert.deepEqual(copy, queue)
+    const legacy = { key: 'old-key', title: '测试' }
+    const history = [queue[2], queue[1], legacy, queue[0]]
+    assert.deepEqual(recentSeries(history), [queue[2], legacy])
+    assert.equal(history.length, 4)
+  } finally {
+    await server.close()
+  }
+})
+
+test('直播列表先展示快源，合并后保留原订阅顺序并去除重复请求', async () => {
+  const server = await createServer({ configFile: fromRoot('vite.web.config.ts'),
+    optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, ws: false }, appType: 'custom' })
+  const previousWindow = globalThis.window
+  const previousFetch = globalThis.fetch
+  globalThis.window = { setTimeout, clearTimeout }
+  const requests = []
+  let release
+  const slow = new Promise((resolve) => { release = resolve })
+  globalThis.fetch = async (address) => {
+    requests.push(address)
+    if (address.endsWith('slow')) await slow
+    return new Response('频道,' + address + '.m3u8')
+  }
+  try {
+    const { loadChannels, channelQueue } = await server.ssrLoadModule(fromRoot('web/media.ts'))
+    const playlists = ['slow', 'fast', 'fast'].map((id) => ({ name: '测试', url: 'https://media.example/' + id }))
+    const updates = []
+    const result = await loadChannels([{ playlists, channels: [] }], undefined, (part) => {
+      updates.push(part.channels.map((c) => c.url))
+      release()
+    })
+    assert.equal(requests.length, 2)
+    assert.deepEqual(updates[0], ['https://media.example/fast.m3u8'])
+    const queue = channelQueue(result.channels)
+    assert.equal(queue.length, 1)
+    assert.equal(queue[0].url, 'https://media.example/slow.m3u8')
+    assert.deepEqual(queue[0].alternatives, ['https://media.example/fast.m3u8'])
+  } finally {
+    release()
+    globalThis.window = previousWindow
+    globalThis.fetch = previousFetch
+    await server.close()
+  }
+})
+
+test('中英文 README 的配置和直播列表示例能直接导入', async () => {
+  const server = await createServer({ configFile: fromRoot('vite.web.config.ts'),
+    optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, ws: false }, appType: 'custom' })
+  try {
+    const { importSource } = await server.ssrLoadModule(fromRoot('web/media.ts'))
+    for (const name of ['README.md', 'README.en.md']) {
+      const text = await readFile(fromRoot(name), 'utf8')
+      const examples = [...text.matchAll(/^`{3}(json|m3u|text)\r?\n([\s\S]*?)^`{3}/gm)]
+      assert.ok(examples.some(([, format]) => format === 'json'))
+      for (const [, format, config] of examples) {
+        const source = importSource(config, name)
+        if (format === 'json') {
+          assert.equal(source.sites.length, 1)
+          assert.equal(source.playlists.length, 1)
+          assert.equal(source.epgUrls.length, 1)
+        } else {
+          assert.equal(source.channels.length, 1)
+          assert.equal(source.channels[0].url, 'https://example.org/live/index.m3u8')
+          if (format === 'm3u') assert.equal(source.epgUrls.length, 1)
+        }
+      }
+    }
+  } finally {
+    await server.close()
   }
 })

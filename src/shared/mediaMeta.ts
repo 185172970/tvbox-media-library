@@ -35,6 +35,16 @@ export function formatBitrate(bps?: number): string {
   return `${Math.max(1, Math.round(bps / 1000))} Kbps`
 }
 
+/** 秒数转时钟：95 → 1:35，1387 → 23:07，4000 → 1:06:40 */
+export function formatClock(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds))
+  const m = Math.floor(s / 60)
+  const h = Math.floor(m / 60)
+  const mm = String(m % 60).padStart(2, '0')
+  const ss = String(s % 60).padStart(2, '0')
+  return h > 0 ? `${h}:${mm}:${ss}` : `${m}:${ss}`
+}
+
 export function formatDurationBrief(sec?: number): string {
   if (!sec || !Number.isFinite(sec) || sec <= 0) return ''
   const totalMin = Math.round(sec / 60)

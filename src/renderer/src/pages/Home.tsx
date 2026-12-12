@@ -69,7 +69,7 @@ export function Home(): JSX.Element {
           score: parseScore(vod.vod_score),
           remarks: vod.vod_remarks,
           siteName: vod.siteName,
-          actionLabel: '立即观看',
+          actionLabel: '查看详情',
           actionTo: to
         })
         if (picks.length >= 4) return picks
@@ -108,6 +108,7 @@ export function Home(): JSX.Element {
               className="spotlight-bg"
               src={currentSpotlight.pic}
               alt=""
+              referrerPolicy="no-referrer"
               aria-hidden="true"
               draggable={false}
             />
@@ -116,7 +117,7 @@ export function Home(): JSX.Element {
           <div className="spotlight-inner">
             <div className="spotlight-copy">
               <div className="spotlight-kicker">
-                <span className="spotlight-badge">精选推荐</span>
+                <span className="spotlight-badge">{currentSpotlight.detailTo ? '继续观看' : '精选推荐'}</span>
                 {currentSpotlight.subtitle ? (
                   <span className="spotlight-submeta">{currentSpotlight.subtitle}</span>
                 ) : null}
@@ -152,7 +153,7 @@ export function Home(): JSX.Element {
                   title="查看与测试影视源"
                 >
                   <span className={`dot ${stats.usable ? 'ok' : ''}`} />
-                  <span>{stats.usable} 源在线</span>
+                  <span>已启用 {stats.usable} 个源</span>
                   {stats.avg ? <span className="mono">· {stats.avg}ms</span> : null}
                 </NavLink>
                 <button
@@ -188,6 +189,7 @@ export function Home(): JSX.Element {
                   aria-selected={idx === spotlightIdx}
                   className={`spotlight-dot${idx === spotlightIdx ? ' active' : ''}`}
                   title={item.title}
+                  aria-label={item.title}
                   onClick={() => setSpotlightIdx(idx)}
                 />
               ))}
@@ -205,7 +207,7 @@ export function Home(): JSX.Element {
             </div>
             <NavLink to="/sites" className="spotlight-status is-inline">
               <span className={`dot ${stats.usable ? 'ok' : ''}`} />
-              <span>{stats.usable} 源在线</span>
+              <span>已启用 {stats.usable} 个源</span>
               {stats.avg ? <span className="mono">· {stats.avg}ms</span> : null}
             </NavLink>
           </div>
@@ -231,7 +233,7 @@ export function Home(): JSX.Element {
           <div className="section-head">
             <div className="section-title">继续观看</div>
             <div className="section-more">
-              <NavLink to="/library">全部记录 →</NavLink>
+              <NavLink to="/library?tab=history">全部记录 →</NavLink>
             </div>
           </div>
           <div className="continue-row">

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { AppInfo, HeaderRule, PlayerInfo } from '@shared/types'
+import { version } from '../../package.json'
 
 /**
  * Tauri 2 原生能力桥接层。
@@ -220,7 +221,7 @@ export async function nativeAppInfo(): Promise<AppInfo> {
     return invoke<AppInfo>('native_app_info')
   }
   return {
-    version: '0.1.0',
+    version,
     electron: 'Tauri 2 (WebView2)',
     chrome: navigator.userAgent,
     node: 'Rust',

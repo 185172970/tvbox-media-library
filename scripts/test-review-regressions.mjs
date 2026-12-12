@@ -465,3 +465,163 @@ test('200 正常播放页含地区提示词仍可提取直链，海外播放页�
   }
 })
 
+test('点播首请求定位到续播点，直播不继承进度和大缓冲', async () => {
+  const server = await makeServer()
+  try {
+    const { hlsConfig, hlsBufferLimits } = await server.ssrLoadModule(fromRoot('src/shared/playback.ts'))
+    const vod = hlsConfig(false, 'balanced', 43)
+    const live = hlsConfig(true, 'aggressive', 43)
+    assert.equal(vod.startPosition, 43)
+    for (const value of [NaN, 0, -1, Infinity]) {
+      assert.equal(hlsConfig(false, 'standard', value).startPosition, -1)
+    }
+    assert.equal(live.startPosition, undefined)
+    assert.ok(live.maxBufferLength < vod.maxBufferLength)
+    assert.ok(live.manifestLoadPolicy.default.maxTimeToFirstByteMs < vod.manifestLoadPolicy.default.maxTimeToFirstByteMs)
+    Object.assign(vod, hlsBufferLimits('aggressive'))
+    assert.equal(vod.maxBufferLength, 180)
+    assert.equal(vod.startPosition, 43)
+  } finally {
+    await server.close()
+  }
+})
+
+test('首帧等待只在超时时回调，切集取消、已加载和已播放均不误判', async (t) => {
+  const server = await makeServer()
+  try {
+    const { watchFirstFrame } = await server.ssrLoadModule(fromRoot('src/shared/playback.ts'))
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const failed = []
+    const start = (name, live) => {
+      const video = Object.assign(new EventTarget(), { readyState: 0 })
+      const cancel = watchFirstFrame(video, live, () => failed.push(name))
+      return { video, cancel }
+    }
+    start('直播', true)
+    start('点播', false)
+    start('已取消', true).cancel()
+    start('已加载', true).video.dispatchEvent(new Event('loadeddata'))
+    start('已播放', false).video.dispatchEvent(new Event('playing'))
+    start('已缓冲', false).video.readyState = 2
+    t.mock.timers.tick(14000)
+    assert.deepEqual(failed, ['直播'])
+    t.mock.timers.tick(20000)
+    assert.deepEqual(failed, ['直播', '点播'])
+  } finally {
+    t.mock.timers.reset()
+    await server.close()
+  }
+})
+
+test('桌面并发打开同一详情只请求一次，失败后允许重试', async () => {
+  const server = await makeServer()
+  const previous = globalThis.window
+  const gate = pending()
+  let count = 0
+  globalThis.window = { api: { detail: {
+    get: async () => {
+      count++
+      if (count === 1) throw new Error('读取失败')
+      return gate.promise
+    }
+  } } }
+  try {
+    const { useApp } = await server.ssrLoadModule(fromRoot('src/renderer/src/store/useApp.ts'))
+    const request = () => useApp.getState().loadDetail('site', '42')
+    await assert.rejects(request(), /读取失败/)
+    const first = request()
+    const second = request()
+    const detail = { vod_id: '42', lines: [] }
+    gate.resolve(detail)
+    assert.deepEqual(await Promise.all([first, second]), [detail, detail])
+    assert.equal(await request(), detail)
+    assert.equal(count, 2)
+  } finally {
+    globalThis.window = previous
+    await server.close()
+  }
+})
+
+test('播放地址识别兼容 HLS 参数和无后缀路由，不误判普通媒体或查询中的路径', async () => {
+  const server = await makeServer()
+  try {
+    const { isHls } = await server.ssrLoadModule(fromRoot('src/shared/playback.ts'))
+    for (const path of ['/index.M3U8?token=1', '/live.m3u8|Referer=x', '/stream?type=m3u8&x=1', '/hls/123']) {
+      assert.equal(isHls('https://media.example' + path), true, path)
+    }
+    for (const path of ['/movie.mp4', '/hls/movie.mp4', '/hls/1.flv', '/page?ref=/hls/123']) {
+      assert.equal(isHls('https://media.example' + path), false, path)
+    }
+  } finally {
+    await server.close()
+  }
+})
+
+test('直播体检同一请求复用，清空缓存后旧请求不能覆盖刷新结果', async () => {
+  const server = await makeServer()
+  const previous = globalThis.window
+  const slow = pending()
+  const started = pending()
+  const url = 'https://media.example/live.m3u8'
+  let requests = 0
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: async (command) => {
+    if (command !== 'native_http_request') return null
+    if (++requests === 1) {
+      started.resolve()
+      await slow.promise
+      return { ok: false, status: 503 }
+    }
+    return { ok: true, status: 200, finalUrl: url, headers: {},
+      bodyBase64: Buffer.from('#EXTM3U\n#EXTINF:6,\nnews.ts\n').toString('base64') }
+  } } }
+  try {
+    const { probeLines, getHealth, clearHealth } = await server.ssrLoadModule(fromRoot('src/main/services/liveHealth.ts'))
+    const { flushStore } = await server.ssrLoadModule(fromRoot('src/main/services/store.ts'))
+    const first = probeLines([url])
+    const same = probeLines([url])
+    await started.promise
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(requests, 1)
+    await clearHealth()
+    const fresh = probeLines([url])
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(requests, 2)
+    assert.equal((await fresh)[url].ok, true)
+    slow.resolve()
+    await Promise.all([first, same])
+    assert.equal((await getHealth())[url].ok, true)
+    await flushStore()
+  } finally {
+    slow.resolve()
+    globalThis.window = previous
+    await server.close()
+  }
+})
+
+test('桌面直播体检按文件头识别无后缀 HLS、MP4 和 FLV，不接受伪装的网页', async () => {
+  const server = await makeServer()
+  const previous = globalThis.window
+  const fixtures = [
+    Buffer.from('#EXTM3U\n#EXTINF:6,\nnews.ts\n'),
+    Buffer.from('000000146674797069736f6d0000020069736f6d', 'hex'),
+    Buffer.from('464c56010500000009', 'hex'),
+    Buffer.from('<html>file.mp4 #EXTM3U</html>')
+  ]
+  const urls = fixtures.map((_, i) => 'https://media.example/stream?id=' + i)
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: async (command, args) => {
+    if (command !== 'native_http_request') return null
+    const bodyBase64 = fixtures[urls.indexOf(args.req.url)].toString('base64')
+    return { ok: true, status: 200, finalUrl: args.req.url, headers: { 'content-type': 'video/mp4' }, bodyBase64 }
+  } } }
+  try {
+    const { probeLines } = await server.ssrLoadModule(fromRoot('src/main/services/liveHealth.ts'))
+    const { flushStore } = await server.ssrLoadModule(fromRoot('src/main/services/store.ts'))
+    const health = await probeLines(urls)
+    assert.deepEqual(urls.map((url) => health[url].mediaType), ['hls', 'mp4', 'flv', undefined])
+    assert.deepEqual(urls.map((url) => health[url].ok), [true, true, true, false])
+    await flushStore()
+  } finally {
+    globalThis.window = previous
+    await server.close()
+  }
+})

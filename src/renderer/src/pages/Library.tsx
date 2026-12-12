@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import type { FavoriteItem, HistoryGroup, HistoryItem } from '@shared/types'
 import { EmptyState } from '@/components/EmptyState'
 import { Poster } from '@/components/Poster'
@@ -17,7 +17,10 @@ export function Library(): JSX.Element {
   const clearHistory = useApp((s) => s.clearHistory)
   const removeFavorite = useApp((s) => s.removeFavorite)
   const removeHistory = useApp((s) => s.removeHistory)
-  const [tab, setTab] = useState<Tab>('favorites')
+  const [params, setParams] = useSearchParams()
+  const chosen = params.get('tab')
+  const tab: Tab = chosen === 'history' || (!chosen && !favorites.length && history.length) ? 'history' : 'favorites'
+  const setTab = (tab: Tab) => setParams({ tab }, { replace: true })
   // 同一部剧在多个源上看过时，记住用户在每一组里手动选了哪个源
   const [pick, setPick] = useState<Record<string, string>>({})
 
@@ -34,11 +37,6 @@ export function Library(): JSX.Element {
   useEffect(() => {
     void loadLibrary()
   }, [loadLibrary])
-
-  // 没有收藏但有历史时，默认落到历史那一栏，否则用户会看到一个空页面
-  useEffect(() => {
-    if (!favorites.length && history.length) setTab('history')
-  }, [favorites.length, history.length])
 
   const body = useMemo(() => {
     if (tab === 'favorites') {
@@ -195,6 +193,7 @@ export function Library(): JSX.Element {
             <button
               type="button"
               className={`chip${tab === 'favorites' ? ' active' : ''}`}
+              aria-pressed={tab === 'favorites'}
               onClick={() => setTab('favorites')}
             >
               收藏
@@ -203,6 +202,7 @@ export function Library(): JSX.Element {
             <button
               type="button"
               className={`chip${tab === 'history' ? ' active' : ''}`}
+              aria-pressed={tab === 'history'}
               onClick={() => setTab('history')}
             >
               观看历史

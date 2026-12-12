@@ -625,8 +625,8 @@ final class PlaybackSession extends FrameLayout {
         previous.setText(entry.live ? "上一台" : "上一集");
         next.setText(entry.live ? "下一台" : "下一集");
         select.setText(entry.live ? "频道/节目表" : "选集");
-        previous.setEnabled(queue.size() > 1);
-        next.setEnabled(queue.size() > 1);
+        previous.setEnabled(entry.live ? queue.size() > 1 : entryIndex > 0);
+        next.setEnabled(entry.live ? queue.size() > 1 : entryIndex + 1 < queue.size());
         select.setVisibility(queue.size() > 1 || entry.live ? VISIBLE : GONE);
         chooseLine.setVisibility(entry.urls.size() > 1 ? VISIBLE : GONE);
         chooseLine.setText("线路 " + (lineIndex + 1) + "/" + entry.urls.size());
@@ -635,6 +635,7 @@ final class PlaybackSession extends FrameLayout {
         timeline.setVisibility(entry.live ? GONE : VISIBLE);
         timeline.setEnabled(false);
         timeline.setProgress(0);
+        timeline.setSecondaryProgress(0);
         playPause.setEnabled(false);
         playPause.setText("暂停");
 
@@ -715,6 +716,8 @@ final class PlaybackSession extends FrameLayout {
         playerView.setPlayer(exo);
 
         exo.addListener(new Player.Listener() {
+            private boolean recorded;
+
             @Override
             public void onPlaybackStateChanged(int state) {
                 if (playbackSeq != mySeq || player != exo) return;
@@ -728,7 +731,11 @@ final class PlaybackSession extends FrameLayout {
                     if (!entry.live && speed != 1f) {
                         exo.setPlaybackParameters(new PlaybackParameters(speed));
                     }
-                    if (entry.recordable && !entry.live) onReady.accept(entry);
+                    // 拖动和重新缓冲也会触发 READY，同一次播放只向 WebView 回传一次历史。
+                    if (entry.recordable && !entry.live && !recorded) {
+                        recorded = true;
+                        onReady.accept(entry);
+                    }
                     updateControls();
                     if (!entry.live) refreshHideTimer();
                 } else if (state == Player.STATE_ENDED) {
@@ -918,12 +925,12 @@ final class PlaybackSession extends FrameLayout {
     private static DefaultLoadControl buildLoadControl(boolean live) {
         if (live) {
             return new DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(15_000, 45_000, 2_500, 5_000)
+                    .setBufferDurationsMs(15_000, 45_000, 1_000, 5_000)
                     .setBackBuffer(5_000, false)
                     .build();
         }
         return new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(60_000, 180_000, 2_000, 4_500)
+                .setBufferDurationsMs(60_000, 180_000, 1_200, 4_500)
                 .setTargetBufferBytes(VOD_TARGET_BUFFER_BYTES)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .setBackBuffer(30_000, true)
@@ -1224,7 +1231,11 @@ final class PlaybackSession extends FrameLayout {
     }
 
     private void updateControls() {
-        if (player == null) return;
+        if (player == null || statusNotice.getVisibility() == VISIBLE) return;
+        if (player.getPlaybackState() == Player.STATE_BUFFERING && !playPause.isEnabled()) {
+            positionLabel.setText("正在缓冲 · 线路 " + (lineIndex + 1) + "/" + current().urls.size());
+            return;
+        }
         playPause.setText(finished ? "重播" : isPlaying() ? "暂停" : "播放");
         int dur = duration();
         int pos = position();
@@ -1436,7 +1447,7 @@ final class PlaybackSession extends FrameLayout {
             resolving.cancel(true); resolving = null; playbackSeq++; reconnectOnResume = true;
         }
         remember();
-        if (isPlaying()) player.pause();
+        if (player != null) player.pause();
         removeCallbacks(hide);
         updateControls();
         if (!current().live) reveal(false);

@@ -1,6 +1,6 @@
 [package]
 name = "tvbox-media-library"
-version = "0.1.12"
+version = "0.1.13"
 description = "TVBox Media Library - 极简影院桌面媒体库与本地播放器（Tauri 2 + Rust）"
 authors = ["185172970"]
 license = "MIT"

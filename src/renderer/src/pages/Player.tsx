@@ -1,5 +1,7 @@
 import { nativeProxyCancelPrefetch, nativeProxyPrefetch, onDesktopClose } from '@desktop/native'
-import Artplayer from 'artplayer'
+import type Artplayer from 'artplayer'
+import { watchFirstFrame } from '@shared/playback'
+import { formatClock } from '@/utils/format'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { EmptyState } from '@/components/EmptyState'
@@ -37,7 +39,7 @@ export function Player({
 
   const navigate = useNavigate()
   const sites = useApp((s) => s.sites)
-  const details = useApp((s) => s.details)
+  const detail = useApp((s) => s.details[detailKey(siteKey, vodId)])
   const loadDetail = useApp((s) => s.loadDetail)
   const settings = useApp((s) => s.settings)
   const updateSettings = useApp((s) => s.updateSettings)
@@ -62,7 +64,9 @@ export function Player({
   /** 记录本次观影过程中已播放失败的片源，避免自动换源死循环 */
   const failedSourcesRef = useRef<Set<string>>(new Set())
   const autoSwitchCountRef = useRef(0)
-  /** 播放器重建 effect 只依赖 url，会闭包捕获旧值；这些会变又不该重建播放器的量走 ref 取最新 */
+  const autoSwitchTarget = useRef('')
+  const manualLine = useRef('')
+  /** 切集才重建播放器，回调通过 ref 读取最新的播放偏好。 */
   const playCtxRef = useRef<{
     tryAutoSwitch: (reason: string) => boolean
     skipIntro: number
@@ -71,6 +75,14 @@ export function Player({
   }>(null!)
 
   const [error, setError] = useState('')
+  const sessionKey = JSON.stringify([siteKey, vodId, lineIndex, epIndex])
+  const [retry, setRetry] = useState({ seq: 0, key: '', position: 0 })
+  const retrySeq = retry.seq
+  const [waiting, setWaiting] = useState(false)
+  const [episodeFilter, setEpisodeFilter] = useState('')
+  const [theater, setTheater] = useState(false)
+  const activeRef = useRef(active)
+  activeRef.current = active
   const [loading, setLoading] = useState(true)
   const [hint, setHint] = useState('')
   const [finding, setFinding] = useState(false)
@@ -85,10 +97,30 @@ export function Player({
   /** 当前播放位置前方已缓冲秒数 */
   const [bufferedAheadSec, setBufferedAheadSec] = useState(0)
 
-  const detail = details[detailKey(siteKey, vodId)]
   const site = sites.find((s) => s.key === siteKey)
   const line = detail?.lines[lineIndex]
   const episode = line?.episodes[epIndex]
+
+  /** 查同部剧当前集历史续播秒数（优先采用换源带来的 ?t 参数）。
+   *  只在挂载/换集时取一次快照，不订阅 history，避免播放中每 15 秒刷新历史导致整页重渲染。 */
+  const initialResumeSec = useMemo(() => {
+    if (retry.key === sessionKey && retry.position > 3) return retry.position
+    if (Number.isFinite(resumeSecParam) && resumeSecParam > 3) return resumeSecParam
+    for (const g of useApp.getState().history) {
+      const hit = g.items.find(
+        (i) => i.siteKey === siteKey && i.vodId === vodId && i.epIndex === epIndex
+      )
+      if (hit && hit.position > 5 && (!hit.duration || hit.position < hit.duration - 15)) {
+        return hit.position
+      }
+    }
+    return 0
+  }, [resumeSecParam, siteKey, vodId, epIndex, sessionKey, retry])
+
+  function retryPlayback(): void {
+    const position = Math.floor(artRef.current?.currentTime || initialResumeSec)
+    setRetry((prev) => ({ seq: prev.seq + 1, key: sessionKey, position }))
+  }
 
   const crossResults = useMemo(() => {
     const hasSite = (rs: typeof searchResults): boolean => rs.some((r) => r.siteKey === siteKey)
@@ -124,7 +156,23 @@ export function Player({
     return () => {
       alive = false
     }
-  }, [siteKey, vodId, loadDetail])
+  }, [siteKey, vodId, loadDetail, retrySeq])
+
+  useEffect(() => {
+    setEpisodeFilter('')
+    setRetry((prev) => prev.key ? { ...prev, key: '', position: 0 } : prev)
+  }, [sessionKey])
+
+  useEffect(() => {
+    // 等待新片源的详情时片名会短暂为空，不能因此清空失败记录。
+    if (autoSwitchTarget.current === detailKey(siteKey, vodId)) {
+      autoSwitchTarget.current = ''
+      return
+    }
+    autoSwitchTarget.current = ''
+    failedSourcesRef.current.clear()
+    autoSwitchCountRef.current = 0
+  }, [siteKey, vodId, epIndex, retrySeq])
 
   // 换集时重建播放器实例：Artplayer 的 url 不支持热切换 hls 流。
   //
@@ -140,18 +188,21 @@ export function Player({
     setMediaInfo(null)
     setDecodedSize(null)
     setBufferedAheadSec(0)
+    setWaiting(true)
 
     let alive = true
     let art: Artplayer | null = null
+    let failed = false
+    let ready = false
+    let cancelWatch: (() => void) | undefined
     let lastSaved = 0
     let lastBufferedWhole = -1
     let prefTimer: number | undefined
     const raw = episode.url
 
-    // 观看记录：进播放页就先记一条（position 0），之后由 timeupdate 定时刷新进度。
-    // 用 15 秒节流（暂停/换集/结束时仍强制立即落盘），避免频繁写盘与刷新 store。
+    // 只记录真正载入的视频，避免失败的重试覆盖已有进度。
     const save = (force = false): Promise<void> | undefined => {
-      if (!art) return
+      if (!art || !ready) return
       const now = Date.now()
       if (!force && now - lastSaved < 15000) return
       lastSaved = now
@@ -189,7 +240,8 @@ export function Player({
         url,
         referer,
         accent: settings?.accent,
-        preloadMode: playCtxRef.current.preloadMode
+        preloadMode: playCtxRef.current.preloadMode,
+        resumeSec: initialResumeSec
       })
       if (!alive) return
       art = createArt(el, options)
@@ -224,12 +276,40 @@ export function Player({
           .catch(() => undefined)
       }
 
-      void window.api.player
-        .probe(url, { referer })
-        .then((info) => {
-          if (alive) setMediaInfo(info)
-        })
-        .catch(() => undefined)
+      const fail = (message: string): void => {
+        if (!alive || failed) return
+        failed = true
+        cancelWatch?.()
+        setWaiting(false)
+        if (activeRef.current && playCtxRef.current.tryAutoSwitch('加载失败')) return
+        setError(message)
+      }
+      cancelWatch = watchFirstFrame(art.video, false, () => fail('等待视频超时，请重试或切换线路。'))
+      art.on('video:loadeddata', () => {
+        if (!alive || ready) return
+        ready = true
+        void save(true)?.catch(console.error)
+        setWaiting(false)
+        setError('')
+        failed = false
+        // 让首帧优先使用网络，随后再补充画质和体积信息。
+        void window.api.player.probe(url, { referer })
+          .then((info) => { if (alive) setMediaInfo(info) })
+          .catch(() => undefined)
+      })
+      art.on('video:playing', () => {
+        if (!alive || !art) return
+        if (!activeRef.current) {
+          wasPlayingRef.current = true
+          art.video.pause()
+          return
+        }
+        setWaiting(false)
+        setError('')
+        failed = false
+      })
+      art.on('video:waiting', () => { if (alive) setWaiting(true) })
+      art.on('video:canplay', () => { if (alive) setWaiting(false) })
 
       art.on('video:loadedmetadata', () => {
         if (!alive || !art?.video) return
@@ -244,16 +324,14 @@ export function Player({
         const w = v.videoWidth
         const h = v.videoHeight
         if (w > 0 && h > 0) setDecodedSize({ w, h })
-        // 播放成功后清零自动换源计数
-        autoSwitchCountRef.current = 0
 
         if (!seekApplied && Number.isFinite(v.duration) && v.duration > 30) {
           seekApplied = true
           if (initialResumeSec > 3 && initialResumeSec < v.duration - 10) {
             v.currentTime = initialResumeSec
-            const mm = Math.floor(initialResumeSec / 60)
-            const ss = String(Math.floor(initialResumeSec % 60)).padStart(2, '0')
-            setHint(`已自动续播至 ${mm}:${ss}`)
+            setHint(`已自动续播至 ${formatClock(initialResumeSec)}`)
+          } else if (initialResumeSec >= v.duration - 10) {
+            v.currentTime = 0
           } else if (playCtxRef.current.skipIntro > 0 && v.duration > playCtxRef.current.skipIntro + 30) {
             v.currentTime = playCtxRef.current.skipIntro
             setHint(`已自动跳过片头 ${playCtxRef.current.skipIntro} 秒`)
@@ -272,16 +350,13 @@ export function Player({
       art.on('video:ratechange', persistPrefs)
       art.on('video:progress', refreshBuffered)
 
-      art.on('video:error', () => {
-        if (!alive) return
-        if (playCtxRef.current.tryAutoSwitch('加载失败')) return
-        setError('视频加载失败，可能是地址已失效、需要 Referer，或者需要解析接口。')
-      })
-      void save(true)?.catch(console.error)
+      art.on('video:error', () => fail('视频加载失败，请检查地址或切换片源。'))
+      art.on('vod:stream-error', () => fail('无法读取视频流，请重试或切换线路。'))
+      art.on('live:stream-error', () => fail('无法播放 FLV，可尝试使用外部播放器。'))
       art.on('video:timeupdate', () => {
         void save()?.catch(console.error)
         refreshBuffered()
-        if (!alive || !art?.video) return
+        if (!alive || !activeRef.current || !art?.video) return
         const v = art.video
         const totalEps = detail?.lines[lineIndex]?.episodes.length ?? 0
         const skipOutro = playCtxRef.current.skipOutro
@@ -291,7 +366,7 @@ export function Player({
             resolvePreloadProfile(playCtxRef.current.preloadMode).nextEpisodeWarmupSec,
             skipOutro + 30
           )
-          if (!nextWarmedUp && remaining <= warmupLead) {
+          if (!nextWarmedUp && !v.paused && remaining <= warmupLead && lastBufferedWhole >= Math.min(8, remaining)) {
             warmupNextEpisode()
           }
           if (!outroTriggered && skipOutro > 0 && v.duration > skipOutro + 60 && remaining <= skipOutro) {
@@ -307,7 +382,7 @@ export function Player({
       art.on('video:ended', () => {
         void save(true)?.catch(console.error)
         const totalEps = detail?.lines[lineIndex]?.episodes.length ?? 0
-        if (alive && epIndex + 1 < totalEps) {
+        if (alive && activeRef.current && epIndex + 1 < totalEps) {
           navigate(
             `/play/${encodeURIComponent(siteKey)}/${encodeURIComponent(vodId)}/${lineIndex}/${epIndex + 1}`
           )
@@ -349,6 +424,7 @@ export function Player({
 
     return () => {
       alive = false
+      cancelWatch?.()
       removeCloseTask()
       void nativeProxyCancelPrefetch()
       void persistPlayback().catch(console.error)
@@ -360,10 +436,8 @@ export function Player({
       }
       setSubtitleName('')
     }
-    // 依赖只留 url / referer / accent：把 detail 的字段放进依赖会让详情加载完成后
-    // 重建播放器实例，正在播的流会被打断。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [episode?.url, referer, settings?.accent])
+    // 同一地址可能属于不同剧集，切集必须更新记录上下文。调整界面、倍速或预加载不重建。
+  }, [siteKey, vodId, lineIndex, epIndex, episode?.url, referer, retrySeq])
 
   const openExternal = useCallback(async (): Promise<void> => {
     if (!episode) return
@@ -406,7 +480,7 @@ export function Player({
   /** 切到另一个同名片源并携带当前集号与秒数，实现跨源无缝续播 */
   const switchToSource = useCallback(
     (targetSiteKey: string, targetVodId: string, replace = false): void => {
-      const curSec = Math.floor(artRef.current?.currentTime || resumeSecParam || 0)
+      const curSec = Math.floor(artRef.current?.currentTime || initialResumeSec)
       const q = new URLSearchParams()
       if (curSec > 3) q.set('t', String(curSec))
       if (epIndex > 0) q.set('ep', String(epIndex))
@@ -416,17 +490,18 @@ export function Player({
         { replace }
       )
     },
-    [epIndex, navigate, resumeSecParam]
+    [epIndex, navigate, initialResumeSec]
   )
 
   /** 尝试自动切到下一个未失败的片源（最多自动切换 2 次防止死循环） */
   const tryAutoSwitch = useCallback(
     (reason: string): boolean => {
-      if (!autoSwitchSource || sources.length <= 1 || autoSwitchCountRef.current >= 2) return false
+      if (!activeRef.current || !autoSwitchSource || sources.length <= 1 || autoSwitchCountRef.current >= 2) return false
       failedSourcesRef.current.add(detailKey(siteKey, vodId))
       const next = sources.find((s) => !failedSourcesRef.current.has(detailKey(s.siteKey, s.vod_id)))
       if (!next) return false
       autoSwitchCountRef.current += 1
+      autoSwitchTarget.current = detailKey(next.siteKey, next.vod_id)
       notify(`${site?.name ?? siteKey} ${reason}，已自动切换至「${next.siteName}」`, 'warn')
       switchToSource(next.siteKey, next.vod_id, true)
       return true
@@ -434,29 +509,13 @@ export function Player({
     [autoSwitchSource, sources, siteKey, vodId, site?.name, notify, switchToSource]
   )
 
-  // 每次渲染把最新值塞进 ref，供只依赖 url 的播放器 effect 在事件回调里读取，
+  // 每次渲染把最新值塞进 ref，供播放器在事件回调里读取，
   // 这样「找其它片源」后自动换源、播放中改跳片头/片尾或预加载档位都能即时生效，又不打断正在播的流。
   playCtxRef.current = { tryAutoSwitch, skipIntro, skipOutro, preloadMode }
 
   useEffect(() => {
     applyArtPreloadMode(artRef.current, preloadMode)
   }, [preloadMode])
-
-  /** 查同部剧当前集历史续播秒数（优先采用换源带来的 ?t 参数）。
-   *  只在挂载/换集时取一次快照，不订阅 history，避免播放中每 15 秒刷新历史导致整页重渲染。 */
-  const initialResumeSec = useMemo(() => {
-    if (resumeSecParam > 3) return resumeSecParam
-    for (const g of useApp.getState().history) {
-      const hit = g.items.find(
-        (i) => i.siteKey === siteKey && i.vodId === vodId && i.epIndex === epIndex
-      )
-      if (hit && hit.position > 5 && (!hit.duration || hit.position < hit.duration - 15)) {
-        return hit.position
-      }
-    }
-    return 0
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resumeSecParam, siteKey, vodId, epIndex])
 
   /** 挂入本地外挂字幕（支持 .srt / .vtt） */
   const applySubtitleFile = useCallback(
@@ -523,7 +582,7 @@ export function Player({
     const key = `${detailKey(siteKey, vodId)}::${lineIndex}::${epIndex}`
     if (autoFixed.current === key) return
     const targetLine =
-      lineIndex === 0 && !isDirectMedia(detail.lines[0]?.episodes[0]?.url ?? '')
+      lineIndex === 0 && manualLine.current !== detailKey(siteKey, vodId) && !isDirectMedia(detail.lines[0]?.episodes[0]?.url ?? '')
         ? pickPlayableLine(detail.lines)
         : lineIndex
     const lineEps = detail.lines[targetLine]?.episodes ?? []
@@ -560,36 +619,19 @@ export function Player({
     }
   }, [active])
 
-  // 回到激活态或切换片源/剧集时同步一条观看历史（即使复用同一视频地址或保活未重建也能准确落盘）
-  useEffect(() => {
-    if (!active || !detail || !episode) return
-    const v = artRef.current?.video
-    void recordHistory({
-      siteKey,
-      siteName: site?.name ?? siteKey,
-      vodId,
-      name: detail.vod_name,
-      pic: detail.vod_pic,
-      lineIndex,
-      epIndex,
-      epName: episode.name,
-      position: Math.floor(v?.currentTime || 0),
-      duration: v && Number.isFinite(v.duration) ? Math.floor(v.duration) : 0
-    })
-  }, [active, siteKey, site?.name, vodId, lineIndex, epIndex, detail?.vod_name, detail?.vod_pic, episode?.name, recordHistory])
-
   // 播放页快捷键：仅在播放页可见激活时响应，避免切到设置/分类浏览时误触
   useEffect(() => {
     if (!active) return
     const onKey = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return
       const tag = (e.target as HTMLElement | null)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if ((tag === 'BUTTON' && e.code === 'Space') || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       const art = artRef.current
       const v = art?.video
       if (!art || !v) return
       if (e.code === 'Space') {
         e.preventDefault()
-        if (v.paused) void v.play()
+        if (v.paused) void v.play().catch(() => setError('未能开始播放，请重试。'))
         else v.pause()
       } else if (e.key === 'ArrowRight') {
         e.preventDefault()
@@ -606,6 +648,9 @@ export function Player({
       } else if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault()
         art.fullscreen = !art.fullscreen
+      } else if (e.key.toLowerCase() === 't') {
+        e.preventDefault()
+        setTheater((value) => !value)
       } else if (e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.metaKey) {
         const totalEps = detail?.lines[lineIndex]?.episodes.length ?? 0
         if (epIndex + 1 < totalEps) {
@@ -648,9 +693,10 @@ export function Player({
           title="无法播放"
           desc={error}
           actions={
-            <button type="button" className="btn" onClick={() => navigate(-1)}>
-              返回
-            </button>
+            <>
+              <button type="button" className="btn btn-primary" onClick={retryPlayback}>重试</button>
+              <button type="button" className="btn" onClick={() => navigate(-1)}>返回</button>
+            </>
           }
         />
       </div>
@@ -678,6 +724,8 @@ export function Player({
   }
 
   const episodes = line?.episodes ?? []
+  const filter = episodeFilter.trim().toLowerCase()
+  const matching = filter ? episodes.filter((ep) => ep.name.toLowerCase().includes(filter)) : episodes
   const prev = epIndex > 0 ? epIndex - 1 : -1
   const next = epIndex < episodes.length - 1 ? epIndex + 1 : -1
   const goTo = (index: number): void => {
@@ -687,7 +735,7 @@ export function Player({
   }
 
   return (
-    <div className="page page-player">
+    <div className={`page page-player${theater ? ' theater' : ''}`}>
       <div className="detail-head">
         <button type="button" className="btn btn-sm" onClick={() => navigate(-1)}>
           <Icon name="chevron-left" size={14} /> 返回
@@ -718,18 +766,23 @@ export function Player({
             </span>
           )
         })()}
+        {bufferedAheadSec > 0 ? (
+          <span className="tag tag-outline mono" title="当前播放点前方已缓存时长">
+            已缓冲 {bufferedAheadSec}s
+          </span>
+        ) : null}
       </div>
 
       <div className="player-layout">
         <div className="player-main">
           <div className="player-stage">
             <div ref={containerRef} className="player-stage-inner" />
-            {resolving ? (
-              <div className="player-stage-note">
+            {waiting && !error && (
+              <div className="player-stage-note" role="status">
                 <span className="spin" />
-                这条线路给的不是直链，正在换播放地址…
+                {resolving ? '正在解析播放地址…' : '正在缓冲…'}
               </div>
-            ) : null}
+            )}
           </div>
 
           {!resolving && resolveNote ? (
@@ -756,6 +809,9 @@ export function Player({
             >
               下一集 <Icon name="chevron-right" size={13} />
             </button>
+            <button type="button" className="btn btn-sm" aria-pressed={theater} title="切换影院模式 (T)" onClick={() => setTheater(!theater)}>
+              <Icon name="monitor" size={14} /> {theater ? '退出影院' : '影院模式'}
+            </button>
             {sources.length > 1 ? (
               <button
                 type="button"
@@ -773,6 +829,7 @@ export function Player({
             <button
               type="button"
               className={`chip ${autoSwitchSource ? 'active' : ''}`}
+              aria-pressed={autoSwitchSource}
               title="开启后若当前片源播放失败，自动切换下一个可用同名片源"
               onClick={() => void updateSettings({ autoSwitchSource: !autoSwitchSource })}
             >
@@ -818,55 +875,71 @@ export function Player({
                 ))}
               </select>
             </label>
-            {bufferedAheadSec > 0 ? (
-              <span className="tag tag-outline mono" title="当前播放点前方已缓存时长">
-                已缓冲 {bufferedAheadSec}s
-              </span>
-            ) : null}
-
-            <span className="grow" />
-
-            <input
-              ref={subInputRef}
-              type="file"
-              accept=".srt,.vtt"
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                void applySubtitleFile(e.target.files?.[0])
-                e.target.value = ''
-              }}
-            />
-            <button
-              type="button"
-              className={`btn btn-sm${subtitleName ? ' btn-primary' : ''}`}
-              title={subtitleName ? `当前字幕：${subtitleName}（点击更换）` : '加载本地 .srt / .vtt 外挂字幕'}
-              onClick={() => subInputRef.current?.click()}
-            >
-              <Icon name="file" size={13} /> {subtitleName ? '已挂字幕' : '外挂字幕'}
-            </button>
-            {subtitleName ? (
-              <button type="button" className="btn btn-sm btn-ghost" onClick={clearSubtitle} title="移除外挂字幕">
-                ×
-              </button>
-            ) : null}
-            <button type="button" className="btn btn-sm" onClick={() => void openExternal()}>
-              <Icon name="external" size={13} /> 外部播放器
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                void navigator.clipboard.writeText(episode.url).then(
-                  () => setHint('地址已复制到剪贴板'),
-                  () => setHint('复制失败，可以手动选中下面的地址')
-                )
-              }}
-            >
-              <Icon name="link" size={13} /> 复制地址
-            </button>
           </div>
 
-          {error ? <div className="banner banner-danger">{error}</div> : null}
+          <details className="player-tools">
+            <summary>字幕、外部播放与地址{subtitleName ? ` · ${subtitleName}` : ''}</summary>
+            <div className="player-bar">
+              <input
+                ref={subInputRef}
+                type="file"
+                accept=".srt,.vtt"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  void applySubtitleFile(e.target.files?.[0])
+                  e.target.value = ''
+                }}
+              />
+              <button
+                type="button"
+                className={`btn btn-sm${subtitleName ? ' btn-primary' : ''}`}
+                title={subtitleName ? `当前字幕：${subtitleName}（点击更换）` : '加载本地 .srt / .vtt 外挂字幕'}
+                onClick={() => subInputRef.current?.click()}
+              >
+                <Icon name="file" size={13} /> {subtitleName ? '已挂字幕' : '外挂字幕'}
+              </button>
+              {subtitleName ? (
+                <button type="button" className="btn btn-sm btn-ghost" onClick={clearSubtitle} title="移除外挂字幕">
+                  ×
+                </button>
+              ) : null}
+              <button type="button" className="btn btn-sm" onClick={() => void openExternal()}>
+                <Icon name="external" size={13} /> 外部播放器
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  void navigator.clipboard.writeText(episode.url).then(
+                    () => setHint('地址已复制到剪贴板'),
+                    () => setHint('复制失败，可以手动选中下面的地址')
+                  )
+                }}
+              >
+                <Icon name="link" size={13} /> 复制地址
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="player-url mono"
+              title={`点击用系统默认浏览器打开：\n${episode.url}`}
+              onClick={() => void openInBrowser()}
+            >
+              <span className="player-url-text">{episode.url}</span>
+              <span className="player-url-go">
+                <Icon name="external" size={12} />
+                浏览器打开
+              </span>
+            </button>
+          </details>
+
+          {error && (
+            <div role="alert" className="banner banner-danger">
+              {error}
+              <button type="button" className="btn btn-sm" onClick={retryPlayback}>重新播放</button>
+            </div>
+          )}
 
           {!direct && betterLine >= 0 ? (
             <div className="banner banner-info">
@@ -881,18 +954,6 @@ export function Player({
 
           {hint ? <div className="banner banner-info">{hint}</div> : null}
 
-          <button
-            type="button"
-            className="player-url mono"
-            title={`点击用系统默认浏览器打开：\n${episode.url}`}
-            onClick={() => void openInBrowser()}
-          >
-            <span className="player-url-text">{episode.url}</span>
-            <span className="player-url-go">
-              <Icon name="external" size={12} />
-              浏览器打开
-            </span>
-          </button>
         </div>
 
         <aside className="player-side">
@@ -958,12 +1019,31 @@ export function Player({
             )}
           </div>
 
+          {detail.lines.length > 1 && (
+            <label className="player-side-label">
+              播放线路
+              <select className="input" value={lineIndex} onChange={(e) => {
+                const target = Number(e.target.value)
+                manualLine.current = target === 0 ? detailKey(siteKey, vodId) : ''
+                const targetEp = Math.min(epIndex, detail.lines[target].episodes.length - 1)
+                const time = targetEp === epIndex ? Math.floor(artRef.current?.currentTime || initialResumeSec) : 0
+                navigate(`/play/${encodeURIComponent(siteKey)}/${encodeURIComponent(vodId)}/${target}/${targetEp}${time > 3 ? `?t=${time}` : ''}`)
+              }}>
+                {detail.lines.map((item, i) => <option key={i} disabled={!item.episodes.length} value={i}>{item.name} · {item.episodes.length} 集</option>)}
+              </select>
+            </label>
+          )}
+          {episodes.length > 12 && (
+            <input className="input" type="search" aria-label="查找剧集" placeholder="输入集数或名称" value={episodeFilter} onChange={(e) => setEpisodeFilter(e.target.value)} />
+          )}
           <div className="player-episodes">
-            {episodes.map((ep) => (
+            {!matching.length && <span className="text-3">未找到剧集</span>}
+            {matching.map((ep) => (
               <button
                 key={`${ep.index}-${ep.url}`}
                 type="button"
                 className={`episode episode-sm ${ep.index === epIndex ? 'active' : ''}`}
+                aria-current={ep.index === epIndex ? 'true' : undefined}
                 onClick={() => goTo(ep.index)}
                 title={ep.name}
               >

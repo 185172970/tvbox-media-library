@@ -5,6 +5,7 @@ import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/icons'
 import { detailKey, findSourceGroup, libraryKey, toFavoriteInput, useApp } from '@/store/useApp'
 import { pickPlayableLine } from '@/utils/media'
+import { isHls } from '@shared/playback'
 import { formatBitrate, formatDurationBrief, formatFileSize } from '@shared/mediaMeta'
 import type { MediaProbeInfo } from '@shared/types'
 
@@ -14,6 +15,11 @@ interface PreviewInfo {
   pic?: string
   remarks?: string
   score?: string
+}
+
+function warmPlayer(url?: string): void {
+  void import('./Player').catch(() => undefined)
+  if (url && isHls(url)) void import('@shared/hlsEngine').catch(() => undefined)
 }
 
 export function Detail(): JSX.Element {
@@ -49,10 +55,12 @@ export function Detail(): JSX.Element {
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [retrySeq, setRetrySeq] = useState(0)
   const [lineIndex, setLineIndex] = useState(0)
   const [previewEpIdx, setPreviewEpIdx] = useState(0)
   const [descOpen, setDescOpen] = useState(false)
   const [reversed, setReversed] = useState(false)
+  const [episodeFilter, setEpisodeFilter] = useState('')
 
   /** 当前线路/指定集的播放前画质与文件大小探测结果 */
   const [probeMap, setProbeMap] = useState<Record<string, MediaProbeInfo>>({})
@@ -105,6 +113,7 @@ export function Detail(): JSX.Element {
     setLoading(true)
     setError('')
     setLineIndex(0)
+    setEpisodeFilter('')
     setPreviewEpIdx(0)
     setDescOpen(false)
     loadDetail(siteKey, vodId)
@@ -123,13 +132,14 @@ export function Detail(): JSX.Element {
     return () => {
       alive = false
     }
-  }, [siteKey, vodId, loadDetail])
+  }, [siteKey, vodId, loadDetail, retrySeq])
 
   const line = detail?.lines[lineIndex]
-  const episodes = useMemo(
-    () => (line ? (reversed ? [...line.episodes].reverse() : line.episodes) : []),
-    [line, reversed]
-  )
+  const episodes = useMemo(() => {
+    const filter = episodeFilter.trim().toLowerCase()
+    const matches = line?.episodes.filter((ep) => !filter || ep.name.toLowerCase().includes(filter)) ?? []
+    return reversed ? matches.reverse() : matches
+  }, [line, reversed, episodeFilter])
 
   const previewEpisode = line?.episodes[previewEpIdx] ?? line?.episodes[0]
   const currentProbe = previewEpisode ? probeMap[previewEpisode.url] : undefined
@@ -355,6 +365,9 @@ export function Detail(): JSX.Element {
           desc={error}
           actions={
             <>
+              <button type="button" className="btn btn-primary" onClick={() => setRetrySeq((n) => n + 1)}>
+                重试
+              </button>
               <button type="button" className="btn" onClick={() => navigate(-1)}>
                 返回
               </button>
@@ -443,6 +456,8 @@ export function Detail(): JSX.Element {
               <div className="detail-actions">
                 <Link
                   className="btn btn-primary"
+                  onPointerEnter={() => warmPlayer(previewEpisode?.url)}
+                  onFocus={() => warmPlayer(previewEpisode?.url)}
                   to={`/play/${encodeURIComponent(siteKey)}/${encodeURIComponent(vodId)}/${lineIndex}/${previewEpisode?.index ?? 0}`}
                 >
                   <Icon name="play" size={15} /> 立即播放
@@ -588,8 +603,12 @@ export function Detail(): JSX.Element {
       {detail.lines.length ? (
         <div className="section">
           <div className="section-head">
-            <div className="section-title">选集</div>
-            <button type="button" className="btn btn-sm" onClick={() => setReversed((v) => !v)}>
+            <div className="section-title">选集 · {line?.episodes.length ?? 0} 集</div>
+            {(line?.episodes.length ?? 0) > 12 && (
+              <input type="search" className="input episode-search" aria-label="查找剧集" placeholder="输入集数或名称"
+                value={episodeFilter} onChange={(e) => setEpisodeFilter(e.target.value)} />
+            )}
+            <button type="button" className="btn btn-sm" aria-pressed={reversed} onClick={() => setReversed((v) => !v)}>
               <Icon name="filter" size={13} /> {reversed ? '正序' : '倒序'}
             </button>
           </div>
@@ -604,9 +623,11 @@ export function Detail(): JSX.Element {
                     key={`${l.name}-${i}`}
                     type="button"
                     className={`chip ${i === lineIndex ? 'active' : ''}`}
+                    aria-pressed={i === lineIndex}
                     onClick={() => {
                       setLineIndex(i)
                       setPreviewEpIdx(0)
+                      setEpisodeFilter('')
                     }}
                   >
                     {l.name}
@@ -623,10 +644,13 @@ export function Detail(): JSX.Element {
           ) : null}
 
           <div className="episode-grid">
+            {!episodes.length && <span className="field-hint">未找到剧集</span>}
             {episodes.map((ep) => (
               <Link
                 key={`${ep.index}-${ep.url}`}
                 className="episode"
+                onPointerEnter={() => warmPlayer(ep.url)}
+                onFocus={() => warmPlayer(ep.url)}
                 to={`/play/${encodeURIComponent(siteKey)}/${encodeURIComponent(vodId)}/${lineIndex}/${ep.index}`}
                 title={ep.name}
               >

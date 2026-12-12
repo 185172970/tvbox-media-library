@@ -1,4 +1,10 @@
 import { PROVIDER_STEM } from './providerWire.ts'
+import type { LiveHealth } from './types'
+
+/** 成功记录保留半小时，失败线路 5 分钟后允许重新尝试。 */
+export function isLiveHealthFresh(health: LiveHealth | undefined, now = Date.now()): boolean {
+  return Boolean(health?.at && now - health.at < (health.ok ? 30 : 5) * 60_000)
+}
 
 export interface RawChannel {
   name: string

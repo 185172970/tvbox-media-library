@@ -1,5 +1,7 @@
 import type { LiveChannelEntry, LiveHealth } from '@shared/types'
+import { watchFirstFrame } from '@shared/playback'
 import { isHttpUrl } from '@shared/liveUrl'
+import { isLiveHealthFresh } from '@shared/livePlaylist'
 import { dynamicChannelId } from '@shared/dynamicLive'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { NavLink } from 'react-router-dom'
@@ -9,6 +11,7 @@ import { useApp } from '@/store/useApp'
 import { createArt, prepareArtOptions } from '@/utils/artplayer'
 
 type HealthMap = Record<string, LiveHealth>
+const PROBE_LIMIT = 3
 
 /** 一个频道整体的线路状态 */
 interface ChannelHealth {
@@ -31,7 +34,7 @@ function healthOf(urls: string[], table: HealthMap): ChannelHealth {
       continue
     }
     const h = table[u]
-    if (!h) unknown++
+    if (!isLiveHealthFresh(h)) unknown++
     else if (h.ok) ok++
     else dead++
   }
@@ -58,6 +61,7 @@ export function Live(): JSX.Element {
   const [health, setHealth] = useState<HealthMap>({})
   const [showDead, setShowDead] = useState(false)
   const [probing, setProbing] = useState(false)
+  const attempted = useRef(new Set<number>())
   const [picking, setPicking] = useState(false)
   const [connecting, setConnecting] = useState(false)
   const [streamError, setStreamError] = useState('')
@@ -97,9 +101,8 @@ export function Live(): JSX.Element {
 
   const channels = useMemo(() => {
     const word = kw.trim().toLowerCase()
-    const all = groups.flatMap((g) => g.channels)
-    if (word) return all.filter((c) => c.name.toLowerCase().includes(word))
-    if (!group) return all
+    if (word) return groups.flatMap((g) => g.channels.filter((c) => c.name.toLowerCase().includes(word)))
+    if (!group) return groups.flatMap((g) => g.channels)
     return groups.find((g) => g.name === group)?.channels ?? []
   }, [groups, group, kw])
 
@@ -110,11 +113,13 @@ export function Live(): JSX.Element {
     [health]
   )
 
+  const healthRef = useRef(health)
+  healthRef.current = health
   const probe = useCallback(
     async (urls: string[], options?: { force?: boolean }): Promise<HealthMap | null> => {
       if (!urls.length) return null
       try {
-        const next = await window.api.live.probe(urls, options)
+        const next = await window.api.live.probe(urls, { timeout: 5, ...options })
         setHealth(next)
         return next
       } catch (err) {
@@ -130,6 +135,7 @@ export function Live(): JSX.Element {
    * 把它们试出来 —— 死频道自动沉下去，能播的线路在点开前就标好。
    * 只预热前 60 个频道，否则「地方频道」一个分组 247 个会探很久。
    */
+  const warmRun = useRef(0)
   const warm = useCallback(
     async (list: LiveChannelEntry[]): Promise<void> => {
       const urls = [...new Set(list.flatMap((c) => c.urls.map((u) => u.url)))]
@@ -137,16 +143,19 @@ export function Live(): JSX.Element {
         .filter((u) => !dynamicChannelId(u))
         .filter((u) => !warmedRef.current.has(u))
       if (!urls.length) return
-      for (const u of urls) warmedRef.current.add(u)
+      const run = ++warmRun.current
       setProbing(true)
       try {
         // 主进程单次上限 60 条，这里再分小批，避免把同一条 CDN 打限速
         for (let i = 0; i < urls.length; i += 30) {
-          const next = await probe(urls.slice(i, i + 30))
+          if (warmRun.current !== run) break
+          const batch = urls.slice(i, i + 30)
+          for (const u of batch) warmedRef.current.add(u)
+          const next = await probe(batch)
           if (!next) break
         }
       } finally {
-        setProbing(false)
+        if (warmRun.current === run) setProbing(false)
       }
     },
     [probe]
@@ -155,14 +164,21 @@ export function Live(): JSX.Element {
   useEffect(() => {
     if (!channels.length) return
     const timer = setTimeout(() => void warm(channels.slice(0, 60)), 400)
-    return () => clearTimeout(timer)
+    return () => {
+      clearTimeout(timer)
+      warmRun.current++
+      setProbing(false)
+    }
   }, [channels, warm])
 
   const url = picked?.urls[lineIndex]?.url ?? ''
   const dynamic = Boolean(dynamicChannelId(url))
-  const lineUnavailable = !dynamic && health[url]?.unavailableReason === 'app-promotion'
+  const lineUnavailable = !dynamic && isLiveHealthFresh(health[url]) && health[url]?.unavailableReason === 'app-promotion'
 
-  useEffect(() => { renewedRef.current = false }, [url, pickSeq])
+  useEffect(() => {
+    renewedRef.current = false
+    if (lineUnavailable) setConnecting(false)
+  }, [url, pickSeq, lineUnavailable])
 
   // 播放器事件处理里要读到「最新一次选择」，而播放器实例只在 url 变化时重建，
   // 用 ref 兜住，免得同一条地址被两条线路共用时拿到过期的 lineIndex。
@@ -183,10 +199,12 @@ export function Live(): JSX.Element {
     forceNextRef.current = false
     let active = true
     let current: ReturnType<typeof createArt> | undefined
+    let cancelWatch: (() => void) | undefined
     let recovering = false
     const fail = (message: string): void => {
       if (!active || recovering) return
       recovering = true
+      cancelWatch?.()
       if (dynamic && !renewedRef.current) {
         renewedRef.current = true
         forceNextRef.current = true
@@ -194,7 +212,10 @@ export function Live(): JSX.Element {
         return
       }
       const { picked: cur, lineIndex: idx } = latestRef.current
-      const next = cur?.urls.findIndex((u, i) => i > idx && health[u.url]?.unavailableReason !== 'app-promotion') ?? -1
+      attempted.current.add(idx)
+      const next = cur?.urls.findIndex((u, i) =>
+        !attempted.current.has(i) && healthRef.current[u.url]?.unavailableReason !== 'app-promotion'
+      ) ?? -1
       if (next >= 0) {
         setLineIndex(next)
         notify(`这条线路拉不起来，已自动换到第 ${next + 1} / ${cur!.urls.length} 条`, 'warn')
@@ -204,16 +225,21 @@ export function Live(): JSX.Element {
       }
     }
     void window.api.live.resolve(url, latestRef.current.picked?.name ?? '', force)
-      .then((playback) => prepareArtOptions({ url: playback.url, mediaType: playback.mediaType, accent: settings?.accent, live: true }))
-      .then((options) => {
+      .then((playback) => {
         if (!active) return
+        const mediaType = playback.mediaType ?? healthRef.current[url]?.mediaType
+        return prepareArtOptions({ url: playback.url, mediaType, accent: settings?.accent, live: true })
+      })
+      .then((options) => {
+        if (!active || !options) return
         const art = createArt(el, options)
         current = art
         artRef.current = art
+        cancelWatch = watchFirstFrame(art.video, true, () => fail('频道连接超时，可重新取流或切换线路'))
         art.on('video:loadeddata', () => {
-          if (!active) return
+          if (!active || recovering) return
           setConnecting(false)
-          setHealth((table) => ({ ...table, [url]: { ok: true, at: Date.now(), ms: Date.now() - started } }))
+          setHealth((table) => ({ ...table, [url]: { ok: true, mediaType: options.mediaType, at: Date.now(), ms: Date.now() - started } }))
         })
         art.on('video:error', () => fail('这个频道播放失败，请重新取流或换一条线路'))
         art.on('live:stream-error', () => fail('直播连接中断，重新取流后仍未恢复，请稍后重试'))
@@ -223,6 +249,7 @@ export function Live(): JSX.Element {
     return () => {
       active = false
       artRef.current = null
+      cancelWatch?.()
       current?.destroy(false)
     }
   }, [url, picking, lineUnavailable, settings?.accent, notify, dynamic, retrySeq, pickSeq])
@@ -230,15 +257,20 @@ export function Live(): JSX.Element {
   /** 点频道的递增序号：快速连点时，晚返回的旧探线结果按序号丢弃 */
   const playSeqRef = useRef(0)
 
-  /** 点频道：先挑一条体检通过的线路，没有就当场探一遍 */
+  useEffect(() => () => { playSeqRef.current++ }, [])
+
+  /** 未知线路最多等一轮并发体检。其余线路留给播放失败后的自动换线。 */
   const play = useCallback(
     async (channel: LiveChannelEntry): Promise<void> => {
       const seq = ++playSeqRef.current
+      attempted.current.clear()
       setPicked(channel)
+      setStreamError('')
+      setConnecting(false)
       setPickSeq((n) => n + 1)
       setPicking(false)
 
-      const known = channel.urls.findIndex((u) => isHttpUrl(u.url) && health[u.url]?.ok)
+      const known = channel.urls.findIndex((u) => isHttpUrl(u.url) && health[u.url]?.ok && isLiveHealthFresh(health[u.url]))
       if (known >= 0) {
         setLineIndex(known)
         return
@@ -253,22 +285,29 @@ export function Live(): JSX.Element {
       }
       setPicking(true)
       try {
-        const next = await probe(urls)
-        // 探线期间用户已经点了别的频道，这次结果作废，别覆盖新频道的线路
+        const checked = new Map<string, LiveHealth>()
+        const targets = [...new Set(urls)].filter((u) => !isLiveHealthFresh(health[u]))
+        const first = await Promise.any(targets.slice(0, PROBE_LIMIT).map(async (target) => {
+          const result = (await probe([target]))?.[target]
+          if (result) checked.set(target, result)
+          if (!result?.ok) throw new Error('线路未通过体检')
+          return target
+        })).catch(() => undefined)
         if (playSeqRef.current !== seq) return
-        const hit = next ? channel.urls.findIndex((u) => next[u.url]?.ok) : -1
-        if (hit >= 0) setLineIndex(hit)
+        const untested = targets[PROBE_LIMIT]
+        if (first) setLineIndex(channel.urls.findIndex((u) => u.url === first))
         else if (dynamicLine >= 0) setLineIndex(dynamicLine)
-        else if (next) {
-          const candidate = channel.urls.findIndex((u) => next[u.url]?.unavailableReason !== 'app-promotion')
-          if (candidate >= 0) setLineIndex(candidate)
-          notify(`${channel.name}：${urls.length} 条线路都没拉起来，可以换一个频道试试`, 'warn')
+        else if (untested) setLineIndex(channel.urls.findIndex((u) => u.url === untested))
+        else {
+          const fallback = channel.urls.findIndex((u) =>
+            (checked.get(u.url) ?? health[u.url])?.unavailableReason !== 'app-promotion')
+          if (fallback >= 0) setLineIndex(fallback)
         }
       } finally {
         if (playSeqRef.current === seq) setPicking(false)
       }
     },
-    [health, notify, probe]
+    [health, probe]
   )
 
   // 把播放器拉回视野。频道多的时候（「地方频道」一个分组就有 247 个），
@@ -299,6 +338,7 @@ export function Live(): JSX.Element {
   }, [url, picked, dynamic, notify])
 
   const retry = (): void => {
+    attempted.current.clear()
     renewedRef.current = false
     forceNextRef.current = true
     setRetrySeq((n) => n + 1)
@@ -319,20 +359,13 @@ export function Live(): JSX.Element {
    * 还没探过的频道一律照常显示 —— 体检是后台慢慢做的，不能让界面闪来闪去。
    */
   const { visible, hidden } = useMemo(() => {
-    const alive: LiveChannelEntry[] = []
-    const dead: LiveChannelEntry[] = []
-    for (const c of channels) {
-      const h = healthOf(
-        c.urls.map((u) => u.url),
-        health
-      )
-      if (h.ok === 0 && h.unknown === 0) dead.push(c)
-      else alive.push(c)
-    }
-    return { visible: alive, hidden: dead }
-  }, [channels, health])
-
-  const shown = showDead ? channels : visible
+    const rows = channels.map((channel) => {
+      const h = healthOf(channel.urls.map((u) => u.url), health)
+      return { channel, h, dead: h.ok === 0 && h.unknown === 0 }
+    })
+    const alive = rows.filter((row) => !row.dead)
+    return { visible: showDead ? rows : alive, hidden: rows.length - alive.length }
+  }, [channels, health, showDead])
 
   if (!liveSourceCount && !live?.total) {
     return (
@@ -462,7 +495,13 @@ export function Live(): JSX.Element {
                             key={u.url}
                             className={`chip chip-source${i === lineIndex ? ' active' : ''}`}
                             title={h ? `${u.url}（${h.ok ? `正常 ${h.ms}ms` : h.error}）` : u.url}
-                            onClick={() => setLineIndex(i)}
+                            onClick={() => {
+                              playSeqRef.current++
+                              attempted.current.clear()
+                              setPicking(false)
+                              setLineIndex(i)
+                              if (i === lineIndex) retry()
+                            }}
                           >
                             {i === lineIndex ? <Icon name="check" size={12} /> : null}
                             {h ? <span className={`dot ${h.ok ? 'ok' : 'bad'}`} /> : null}
@@ -522,32 +561,27 @@ export function Live(): JSX.Element {
             <div className="live-channels-head">
               <span>
                 共 {channels.length} 个频道
-                {hidden.length ? ` · 其中 ${hidden.length} 个没探到可用线路` : ''}
+                {hidden ? ` · 其中 ${hidden} 个没探到可用线路` : ''}
               </span>
               <span className="grow" />
-              {hidden.length || showDead ? (
+              {hidden || showDead ? (
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
                   onClick={() => setShowDead((v) => !v)}
                 >
-                  {showDead ? `隐藏这 ${hidden.length} 个不可用` : `显示 ${hidden.length} 个不可用`}
+                  {showDead ? `隐藏这 ${hidden} 个不可用` : `显示 ${hidden} 个不可用`}
                 </button>
               ) : null}
             </div>
 
             <div className="live-channels">
-              {shown.map((c) => {
-                const h = healthOf(
-                  c.urls.map((u) => u.url),
-                  health
-                )
-                const dead = h.ok === 0 && h.unknown === 0
+              {visible.map(({ channel: c, h, dead }) => {
                 return (
                   <button
                     type="button"
                     key={`${c.group}::${c.name}`}
-                    className={`live-channel${picked?.name === c.name ? ' active' : ''}${dead ? ' is-dead' : ''}`}
+                    className={`live-channel${picked?.name === c.name && picked.group === c.group ? ' active' : ''}${dead ? ' is-dead' : ''}`}
                     title={h.ok ? `${h.ok} 条线路已确认可用` : undefined}
                     onClick={() => void play(c)}
                   >
@@ -562,12 +596,12 @@ export function Live(): JSX.Element {
                   </button>
                 )
               })}
-              {!shown.length ? (
+              {!visible.length ? (
                 <div className="field-hint">
                   {kw
                     ? '没有匹配的频道。'
-                    : hidden.length
-                      ? `这个分组下 ${hidden.length} 个频道都没探到可用线路，可以点上面的「显示」看看。`
+                    : hidden
+                      ? `这个分组下 ${hidden} 个频道都没探到可用线路，可以点上面的「显示」看看。`
                       : '这个分组下没有频道。'}
                 </div>
               ) : null}

@@ -417,7 +417,7 @@ export async function probeMedia(
   if (!key) {
     return { url: '', ok: false, ms: 0, kind: 'unknown', error: '缺少地址', at: Date.now() }
   }
-  const cacheKey = `${key}::${options.resolvePage ? '1' : '0'}`
+  const cacheKey = JSON.stringify([key, Boolean(options.resolvePage), options.referer])
   if (!options.force) {
     const hit = cache.get(cacheKey)
     if (isCacheFresh(hit)) return hit!
@@ -427,7 +427,9 @@ export async function probeMedia(
 
   const task = runProbe(key, options)
     .then((res) => {
+      cache.delete(cacheKey)
       cache.set(cacheKey, res)
+      if (cache.size > 256) cache.delete(cache.keys().next().value!)
       return res
     })
     .finally(() => {

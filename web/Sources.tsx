@@ -6,7 +6,7 @@ import {
   buildBundledTestSource,
   exportSource,
   importSource,
-  mediaUrl,
+  httpUrl,
   readSource
 } from './media'
 import { TEST_SOURCE_ID, TEST_SOURCE_NOTICE } from '../src/shared/testSource'
@@ -25,7 +25,7 @@ export function Sources({
   lanNotice
 }: {
   sources: Source[]
-  save: (sources: Source[]) => void
+  save: (sources: Source[] | ((previous: Source[]) => Source[])) => void
   tv?: boolean
   lanNotice?: string
 }) {
@@ -68,7 +68,10 @@ export function Sources({
       const document = await readSource(url, request.signal)
       const result = importSource(document.text, previous?.name ?? new URL(url).hostname, url, previous, document.url)
       if (request.signal.aborted) return
-      save(previous ? sources.map((source) => source.id === previous.id ? result : source) : [...sources, result])
+      save((current) => {
+        if (!previous && current.some((source) => source.origin === url)) throw new Error('此配置地址已经添加。')
+        return previous ? current.map((source) => source.id === previous.id ? result : source) : [...current, result]
+      })
       if (!previous) setAddress('')
       setNotice(`已${previous ? '刷新' : '添加'}「${result.name}」。`)
     } catch (error) {
@@ -80,7 +83,7 @@ export function Sources({
 
   function fromAddress(event: FormEvent) {
     event.preventDefault()
-    const url = mediaUrl(address.trim())
+    const url = httpUrl(address.trim())
     if (url) void fetchSource(url)
     else setError('请输入有效的 HTTP(S) 配置或直播列表地址。')
   }
@@ -92,7 +95,7 @@ export function Sources({
     setNotice('')
     try {
       const result = importSource(await selected.text(), selected.name)
-      save([...sources, result])
+      save((current) => [...current, result])
       setNotice(`已添加「${result.name}」。`)
     } catch (error) {
       setError(errorMessage(error))

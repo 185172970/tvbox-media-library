@@ -1,12 +1,9 @@
 import type { Line } from '@shared/types'
+import { isHls } from '@shared/playback'
 
 /** 看起来像视频直链的地址；非直链将自动交由解析接口或外部播放器处理 */
 export function isDirectMedia(url: string): boolean {
-  return /\.(m3u8|mp4|flv|mkv|ts|avi|mov|webm|m4v|rmvb|wmv|mp3|m4a)(\?|#|$)/i.test(url)
-}
-
-export function isHls(url: string): boolean {
-  return /\.m3u8(\?|#|$)/i.test(url) || /\/hls\//i.test(url)
+  return isHls(url) || /\.(mp4|flv|mkv|ts|avi|mov|webm|m4v|rmvb|wmv|mp3|m4a)(\?|#|$)/i.test(url)
 }
 
 /**

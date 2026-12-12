@@ -13,8 +13,7 @@
   background: var(--surface);
 }
 
-.boot-logo,
-.first-run-logo {
+.boot-logo {
   width: 56px;
   height: 56px;
   border-radius: var(--radius-l);
@@ -30,73 +29,6 @@
 .boot-text {
   font-size: 13px;
   color: var(--text-3);
-}
-
-/* ---------- 首次启动引导 ---------- */
-.first-run {
-  max-width: 660px;
-  margin: 6vh auto 0;
-  text-align: center;
-}
-
-.first-run-logo {
-  margin: 0 auto var(--gap-l);
-}
-
-.first-run-title {
-  font-size: 26px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-
-.first-run-desc {
-  margin-top: var(--gap);
-  color: var(--text-2);
-  line-height: 1.8;
-}
-
-.first-run-actions {
-  margin-top: var(--gap-xl);
-  display: flex;
-  gap: var(--gap);
-  justify-content: center;
-}
-
-.first-run-steps {
-  margin-top: 40px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  text-align: left;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-l);
-  overflow: hidden;
-}
-
-.first-run-step {
-  display: flex;
-  align-items: center;
-  gap: var(--gap);
-  padding: 14px var(--gap-l);
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-}
-
-.first-run-step:last-child {
-  border-bottom: none;
-}
-
-.first-run-num {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--accent-soft);
-  color: var(--accent);
-  display: grid;
-  place-items: center;
-  font-size: 12px;
-  font-weight: 600;
-  flex-shrink: 0;
 }
 
 /* ---------- 提示条 ---------- */
@@ -1124,8 +1056,9 @@
   height: 100%;
 }
 
-/* 非直链线路正在换地址时盖在播放器上的一句话 */
+/* 缓冲状态不遮挡播放控件 */
 .player-stage-note {
+  pointer-events: none;
   position: absolute;
   inset: 0;
   display: flex;
@@ -2973,4 +2906,21 @@
   background: var(--bg-3);
   color: var(--text);
 }
-
+.episode-search { max-width: 220px; margin-left: auto; }
+.player-tools { border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius); padding: 12px 14px; }
+.player-tools summary { color: var(--text-2); font-size: 13px; cursor: pointer; overflow-wrap: anywhere; }
+.player-tools > :is(.player-bar, .player-url) { margin-top: 12px; }
+.player-side-label select { width: auto; max-width: 70%; }
+.player-side-title, .episode { overflow-wrap: anywhere; }
+.player-bar [aria-pressed='true'] { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-text); }
+.page-player .banner-danger { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); }
+.page-player.theater .player-layout { grid-template-columns: minmax(0, 1fr); }
+.page-player.theater .player-stage { max-height: calc(100vh - 190px); border-radius: var(--radius); }
+.page-player.theater .player-side { display: none; }
+@media (max-width: 1240px) {
+  .player-layout { grid-template-columns: minmax(0, 1fr) 275px; gap: var(--gap-l); }
+  .player-side { padding: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell *, .app-shell *::before, .app-shell *::after { animation-duration: .01ms; animation-iteration-count: 1; transition-duration: .01ms; }
+}

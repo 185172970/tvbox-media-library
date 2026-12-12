@@ -1,60 +1,132 @@
-# TVBox Media Library
+# TVBox Media Library · 开源 TVBox 播放器与 IPTV 直播媒体库
 
-> 本项目是开源媒体播放与配置管理工具。测试清单包含第三方地址，由用户确认后启用。请核实媒体的使用权限，仅使用自有或已获授权的内容。完整说明见 [免责声明与合规使用协议（DISCLAIMER.md）](DISCLAIMER.md)。
+[下载最新版](https://github.com/185172970/tvbox-media-library/releases/latest) · [全部版本](https://github.com/185172970/tvbox-media-library/releases) · [更新日志](CHANGELOG.md) · [English](README.en.md) · [桌面截图](docs/images/desktop.png) · [手机截图](docs/images/mobile.png)
 
-面向 **Windows 与 macOS 桌面、手机网页（PWA）、Android 手机、Android TV 大屏与 Android 4.4 老旧电视盒子** 的全平台开源媒体库播放器。
-可导入 TVBox JSON 配置，使用跨站分类、多维筛选、聚合搜索、选集续播和电视直播。Web / Android 还支持直接导入 M3U 或 TXT；桌面端请使用 TVBox JSON 的 `lives` 引用直播列表。
+把自己的 **TVBox JSON 配置、M3U 直播列表和 EPG 节目表**整理在一起。在 Windows 或 macOS 上跨站搜片，在 Android 手机、安卓电视盒子或手机网页上选集续播、按频道号看直播。支持苹果 CMS（MacCMS）点播接口、HLS（M3U8）和 MP4 播放，也为 Android 4.4 老电视提供独立 APK。
 
-本项目由 `185172970` 维护，基于 [MIT 许可证](LICENSE) 开源。
+![TVBox Media Library 网页版首页，可添加媒体源或试播内置短片](docs/images/web.png)
 
----
+> 截图和操作说明对应当前源码。已发布安装包的功能请对照[版本记录](CHANGELOG.md)。首次启动默认关闭第三方测试源，请仅使用自有或已获授权的内容。阅读[免责声明与合规使用协议](DISCLAIMER.md)。
 
-## 全平台客户端一览（v0.1.12）
+## 下载安装 · 电脑、安卓手机、电视盒子和网页
 
-| 平台 / 版本 | 包名 / 形态 | 系统要求 | 核心技术 | 特点与适用场景 |
-| --- | --- | --- | --- | --- |
-| **Windows 桌面端** | Tauri 2 NSIS 安装包 / 免安装 ZIP（**~5–10 MB**） | Windows 10 / 11（内置 WebView2） | Rust + Tauri 2 + React 19 + ArtPlayer + hls.js（支持外部播放器） | Cinema Atelier 曜石影院/温润画廊双主题、焦点幕布首页、本机流式代理与并发分片预加载、画质体积探测、双阶段筛选、后台保活 |
-| **macOS 桌面端** | Apple Silicon `macos-arm64.dmg` / Intel `macos-x64.dmg` | macOS 11 或更新版本 | Rust + Tauri 2 + 系统 WKWebView | 配置和缓存保存在 `~/Library/Application Support/io.github.u185172970.medialibrary.desktop/` |
-| **手机网页端（PWA）** | 静态站点 `dist-web/` | iOS Safari / 现代浏览器 | HTML5 Video + hls.js | 响应式移动端/TV 布局，iOS 可「添加到主屏幕」作 Web App |
-| **Android 手机通用版** | `io.github.u185172970.medialibrary` | Android 8.0+ (API 26) | **AndroidX Media3 ExoPlayer 1.5** | 手机自适应界面，支持切换电视模式、局域网扫码推送、HTTP/HTTPS 全协议 |
-| **Android TV 专用版** | `io.github.u185172970.medialibrary.tv` | Android 8.0+ (API 26) | **AndroidX Media3 ExoPlayer 1.5** | 强制横屏 10-foot 大屏 UI、五大金刚键首页、实时时钟、扫码配源与遥控器深度适配 |
-| **Android TV 安卓 4 兼容版** | `io.github.u185172970.medialibrary.tv.legacy` | **Android 4.4+ (API 19)** | 原生 `SurfaceView + MediaPlayer`，动态频道使用 ExoPlayer 2（HLS / FLV） | 不依赖高版本 WebView，支持原生动态取流、EPG 和遥控器操作，适用于老旧电视与盒子 |
+进入 [GitHub Releases](https://github.com/185172970/tvbox-media-library/releases/latest)，展开 **Assets**，按照文件名末尾选择。版本号在文件名前半部分。
 
----
+| 设备 | 下载文件后缀 | 如何选择 |
+| --- | --- | --- |
+| Windows 10 / 11 x64 | `win-x64-setup.exe` 或 `win-x64-portable.zip` | 常规安装选 EXE，免安装版解压 ZIP 后运行，需 WebView2 |
+| Mac，macOS 11+ | `macos-arm64.dmg` 或 `macos-x64.dmg` | Apple 芯片选 arm64，Intel 选 x64 |
+| Android 8.0+ 手机 / 平板 | `android-mobile.apk` | 触屏布局，可切换电视模式 |
+| Android TV 8.0+ / 安卓电视盒子 | `android-tv.apk` | 横屏大字界面，支持遥控器和手机扫码配源 |
+| Android 4.4+ 老电视 / 低版本盒子 | `android-tv-android4.apk` | 原生兼容版，无需新版 WebView，界面和功能与现代版有区别 |
+| iPhone、iPad、手机或电脑浏览器 | `web-pwa.zip` | 将解压内容部署到 HTTPS 静态站点，用浏览器访问。iOS Safari 可添加到主屏幕 |
 
-## 核心特性
+macOS 构建使用临时签名，尚未经过 Apple 公证。首次打开时系统可能要求在「隐私与安全性」中确认。Android 签名冲突时，先备份可导出的配置，卸载应用会清除本地数据。
 
-### 1. 超轻量桌面端（Tauri 2 + Rust 流式媒体代理）
-- **轻量桌面应用**：采用系统原生 WebView（Windows WebView2 / macOS WKWebView）和 Rust 后端，Windows 安装包约 **5–10 MB**。
-- **本机流式代理**：启动后自动在 `127.0.0.1` 监听随机空闲端口，自动为 `.m3u8` / `.ts` / `.mp4` 与防盗链海报注入 `User-Agent`、`Referer` 与站点 `headers` 规则，并支持 HTTP `Range` 拖拽定位。代理仅连接公网地址。系统 DNS 只返回 Fake-IP 时，代理优先通过阿里 DoH（失败时回退 Cloudflare DoH）查询并缓存公网地址。
-- **Cinema Atelier 视觉体系**：默认「曜石影院」深色与「温润画廊」浅色双主题，内置 5 款影院强调色预设，首页聚焦焦点幕布与海报墙，详情页配备氛围模糊海报头图与多源画质对比。
+## 第一次使用
 
-### 2. 强大的播放与全协议兼容
-- **协议支持**：订阅和接口使用 HTTP / HTTPS。视频协议取决于客户端和设备；现代 Android 播放器还支持 RTSP。桌面代理验证 HTTPS 证书，不会自动降级到 HTTP。
-- **无打断播放体验**：多线路失败自动静默顺次切线；全部线路暂不可用时仅展示柔和非阻断状态提示，不打断观影与遥控器切台。
+1. **试播**。桌面端或网页版首次打开可点「试播短片」，先检查设备能否播放随应用提供的 MP4。
+2. **导入配置**。电脑端打开「设置 → 配置源」，输入订阅地址或选择本地 TVBox JSON。网页和 Android 现代版打开「来源」，也可直接导入 M3U 或 TXT 直播列表。
+3. **看点播**。输入片名进行聚合搜索，或按分类、年份、地区和语言筛选。打开详情，选择片源、线路和剧集。观看进度保存在当前设备，回到首页可继续播放。
+4. **看直播**。进入「直播」选择分组和频道。在网页端可输入频道名称或编号，按回车播放。节目表需要订阅提供 EPG，或在「节目表 EPG」里单独设置。
 
-#### Windows / macOS 使用 Clash 时的点播分流
+电视上输入长地址时，可让手机和 Android 电视连接同一局域网，打开「扫码配源」，扫码配对后发送订阅、EPG 地址或搜索词。配对码 5 分钟内有效。若手机连不上，请检查设备是否处于同一网络，以及局域网是否允许访问电视显示的端口（9978–9988）。
 
-桌面端的订阅、分类、搜索和详情接口跟随系统代理；接口若明确返回地区限制拦截页（如“中国大陆网络 / 海外无法访问 / China Mainland Only”），无请求体的 GET 会在原超时时限内直连重试一次，不会误伤包含类似简介文本的正常 JSON 响应。播放页、解析接口、画质探测、动态直播校验和内置视频流默认绕过 HTTP 代理使用本机直连；若海外播放页或解析接口直连不通，解析链路会在单跳时限内回退一次系统代理。请在启动应用前开启 Clash 的系统代理；切换代理设置后重启应用。
+### 如何配置 TVBox JSON 和苹果 CMS 点播源？
 
-推荐使用 Clash 的「规则」模式并关闭 TUN / 虚拟网卡，仅开启系统代理。若必须启用 **Clash TUN 模式**：
-- 在 Clash 规则中将实际播放页与视频 CDN 域名设为 `DIRECT`，将必须经代理访问的片源接口域名设为代理策略，并放在兜底规则前；
-- 若同时启用了 **Fake-IP**，建议把这些直连域名一并加入 Clash 的 `dns.fake-ip-filter`（或启用域名嗅探 `sniffer` / 改用 `redir-host`），确保直连请求按域名命中 `DIRECT`；
-- 不要把整个播放器进程设为直连，否则需要代理的片源接口也会失效。应用内 `no_proxy` 不能越过操作系统的 TUN 路由；本地网络出口也需要位于源站允许的地区。外部播放器的网络行为由该播放器和 Clash 决定。
+以下示例展示一个点播站点和一组 IPTV 直播订阅。把 `example.org` 下的占位地址替换为自己的接口，保存为 UTF-8 编码的 `tvbox.json` 再导入。只看直播时可以省略 `sites`，没有节目表时可以省略 `epg`。
 
-### 3. TVBox 风格直播、EPG 节目表与扫码配源
-- **Web / Android 的 EPG**：支持 `lives[].epg`、M3U `x-tvg-url` / `url-tvg` 以及自定义 EPG 地址，兼容 **TVBox/DIYP JSON 模板** 与 **标准 XMLTV（`.xml`）**。
-- **局域网手机扫码配源**：电视端内置局域网 HTTP 推送服务（端口 `9978~9988`）与离线二维码生成，手机扫码配对后可推送订阅、配置、EPG 地址或搜索词；配对有效期为 5 分钟，过期请刷新二维码。
+```json
+{
+  "sites": [
+    {
+      "key": "my-cms",
+      "name": "我的点播库",
+      "type": 3,
+      "api": "https://example.org/api.php/provide/vod/",
+      "searchable": 1
+    }
+  ],
+  "lives": [
+    {
+      "name": "家庭频道",
+      "type": 0,
+      "url": "https://example.org/channels.m3u",
+      "epg": "https://example.org/guide.xml"
+    }
+  ]
+}
+```
 
----
+项目支持常见的 HTTP(S) CMS 接口。依赖特定爬虫、JAR 或自定义规则的 TVBox 配置可能无法直接运行。可先用一个站点测试分类、搜索与播放，再逐步添加其他来源。
 
-## 内置测试源
+### M3U、TXT、M3U8 有什么区别？
+
+M3U 和 TXT 在这里用作频道清单，M3U8 通常是单个频道或视频的 HLS 播放地址。桌面端把频道清单地址写进上例的 `lives[].url`。网页版和现代 Android 可直接导入以下格式的文件。
+
+**M3U 频道列表**可用 `x-tvg-url` 或 `url-tvg` 指定 XMLTV 节目表。
+
+```m3u
+#EXTM3U x-tvg-url="https://example.org/guide.xml"
+#EXTINF:-1 tvg-id="demo" group-title="家庭",示例频道
+https://example.org/live/index.m3u8
+```
+
+**TXT 频道列表**用 `#genre#` 划分分组。
+
+```text
+家庭,#genre#
+示例频道,https://example.org/live/index.m3u8
+```
+
+### 内置测试源在哪里？
 
 - Windows / macOS 在「设置 → 配置源」选择「一键导入测试源」。
-- Web、Android 手机和 Android TV 在「来源」或「扫码配源」选择「一键导入测试源」。
-- Android 4.4 兼容版在首页选择「一键导入测试源」。可用「切回我的配置」退出测试模式，原有配置会保留。
+- Web、Android 手机和 Android TV 在「来源」或「扫码配源」操作。Android 4.4 兼容版从首页操作，可用「切回我的配置」退出。
+- [测试清单](samples/public-sources.json)包含第三方地址，确认后才启用。原有自定义配置会保留，更新后可重新导入清单。第三方服务的可用性会变化。
 
-[测试清单](samples/public-sources.json) 随应用打包，包含 16 个点播接口、6 个普通直播列表和 1 个桌面及安卓端动态直播入口。香港、澳门、台湾频道分别订阅 live.hacks.tools 的独立 M3U 列表，并提供 rivergod520 亚太扩展订阅。桌面与安卓端提供「动态直播·全部频道」，按服务端目录加载全部分组，桌面使用内置 Go 桥接组件、安卓使用兼容 API 19 的纯 Java 模块，在播放前申请签名地址；cnlive / live2 的旧频道链接也会匹配当前目录。播放失败会重新取流一次，仍失败时切换备用线路。无需第三方 App、模拟器或 Root；网络需要允许向源站发送 UDP 请求。Android 手机、TV 与 4.4 兼容版均支持动态取流；纯浏览器 PWA 暂不包含此组件。首次启动保持测试源关闭，已有自定义配置会保留。更新后重新选择「一键导入测试源」可载入最新内置清单。
+## 播放体验与快捷键
+
+- **电脑端**使用 Tauri 2、React、ArtPlayer 和本机 Rust 流式代理。支持 HTTP Range 拖动定位、HLS 分片并发预取、缓存与跨源切换。可选深浅主题、影院模式、外部播放器和本地 SRT / VTT 字幕。
+- **网页端**优先使用浏览器原生 HLS，在支持的环境按需加载 hls.js。支持倍速、预加载档位、选集倒序、长剧集搜索和播放失败重试。浏览器原生播放的缓冲策略由系统决定。
+- **Android 手机和 TV**使用 Media3 ExoPlayer，另支持 RTSP。Android 4.4 兼容版使用原生 MediaPlayer，动态频道使用 ExoPlayer 2。实际解码能力取决于设备。
+
+| 场景 | 操作 |
+| --- | --- |
+| 桌面点播 | 空格播放 / 暂停，← → 快退 / 快进 10 秒，↑ ↓ 调节音量 |
+| 桌面播放页 | `F` 全屏，`T` 影院模式，`N` 下一集 |
+| 网页首页、点播或直播列表 | `Ctrl + K`、`⌘ + K` 或 `/` 聚焦当前页面的搜索框 |
+| 网页点播 | 播放区域获得焦点后，空格播放 / 暂停，← → 跳转 10 秒 |
+| 网页直播 / 电视模式 | ↑ ↓ 切台，← → 换线，数字选台，确认键打开频道和节目表 |
+| 网页播放器 | `Esc` 先收起选集或节目表，再返回详情或列表 |
+
+## 常见问题
+
+### M3U8 加载慢、卡顿或黑屏怎么办？
+
+先用内置短片检查本地解码，再试同一内容的其他线路。网络波动时可提高点播预加载档位，内存有限的设备可降低档位。桌面端还可尝试外部播放器。续播时 hls.js 会优先请求进度所在的分片，实际起播速度仍受源站响应、分片长度和设备性能影响。
+
+### 为什么浏览器打不开电脑端能用的订阅？
+
+网页受浏览器跨域策略（CORS）和 HTTPS 混合内容限制。请检查配置、播放清单、密钥和分片是否都能从网页所在域访问。PWA 的离线缓存用于应用界面，在线观看仍需网络。桌面端通过本机代理请求公网媒体，支持站点请求头，代理会验证 HTTPS 证书。
+
+### Windows / macOS 使用 Clash 时，为什么能搜索却无法播放？
+
+桌面端的订阅、分类、搜索与详情请求跟随系统代理。遇到明确的地区限制拦截页时，无请求体的 GET 可在原超时内直连重试一次。播放页、解析接口、画质探测、直播体检和内置媒体流默认直连。若海外播放页或解析接口直连失败，解析链路会在本次请求时限内尝试一次系统代理。
+
+建议先开启 Clash 系统代理并选用规则模式，再启动应用。更改代理设置后请重启应用。使用 TUN 虚拟网卡时，应用的 `no_proxy` 仍受系统路由影响。
+
+- 将需要直连的播放页和视频 CDN 域名设为 `DIRECT`，将依赖代理的片源接口域名分到相应策略，规则放在兜底规则之前。避免把整个播放器进程设为直连。
+- 采用 Fake-IP 时，可按实际网络需要将直连域名加入 `dns.fake-ip-filter`，或检查 `sniffer` 和 `redir-host` 设置。本地流式代理只访问公网地址，遇到系统 DNS 仅返回 Fake-IP 时，优先查询阿里 DoH，失败后回退到 Cloudflare DoH，并短时缓存结果。
+- 本地出口仍需符合源站的访问要求。外部播放器使用自身的网络设置和系统路由。
+
+### 频道能播，为什么没有 EPG 节目表？
+
+Web / Android 支持 `lives[].epg`、M3U 表头、XMLTV 和 TVBox / DIYP JSON 模板。确认节目表含当天数据，再核对频道名称、`tvg-id` 和时区。模板可使用 `https://example.org/epg?ch={name}&date={date}`。
+
+### 为什么 PWA 看不到动态直播？
+
+动态频道在播放前通过桌面 Go 桥接程序或 Android 原生 Java 模块取流，需要网络允许 UDP 请求。三个 Android 版本和桌面客户端支持该功能。纯浏览器版可使用普通直播列表。
 
 ## 开发与全平台构建
 
@@ -68,7 +140,9 @@ npm ci
 npm run typecheck
 npm test
 
-# 3. 构建各端产物
+# 3. 选择要启动或构建的目标
+npm run dev:web                # 启动 Web / PWA 开发服务器
+npm run build                  # 只构建桌面前端（dist-pc/）
 npm run dev:tauri              # 启动 Tauri 2 桌面端开发模式
 npm run build:tauri            # 打包当前平台的桌面版（Windows NSIS / macOS DMG）
 npm run build:web              # 构建手机/TV 网页版静态资源（dist-web/）
@@ -102,4 +176,6 @@ macOS DMG 使用临时签名（ad-hoc），尚未经过 Apple 公证。首次打
 | `web/` | 手机网页、PWA 与 Android 8+ 手机/TV 共用前端界面 |
 | `android/` | Android 三风味客户端（`mobile` / `tv` / `tvLegacy`） |
 | `.github/workflows/release.yml` | 全平台自动化构建与 GitHub Release 发布流水线 |
-| `DISCLAIMER.md`、`LICENSE` | 免责声明与 MIT 开源许可证 |
+| [`DISCLAIMER.md`](DISCLAIMER.md)、[`LICENSE`](LICENSE) | 免责声明与 MIT 开源许可证 |
+
+由 [185172970](https://github.com/185172970) 维护，采用 MIT 许可证。

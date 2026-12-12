@@ -329,6 +329,8 @@ export interface LiveResult {
  */
 export interface LiveHealth {
   ok: boolean
+  /** 根据响应内容选择播放组件，兼容没有文件后缀的普通直播地址。 */
+  mediaType?: 'hls' | 'flv' | 'mp4'
   /** 已确认返回了推广片而非直播，播放时应跳过此线路。 */
   unavailableReason?: 'app-promotion'
   /** 探测耗时（毫秒） */

@@ -138,6 +138,7 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
     private SurfaceHolder surfaceHolder;
     private boolean surfaceReady;
     private boolean prepared;
+    private boolean finished;
     private int entryIndex;
     private int lineIndex;
     private int lastPosition;
@@ -411,6 +412,7 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         surfaceReady = false;
+        remember();
         playSeq++;
         cancelPreparation();
         releasePlayer();
@@ -466,6 +468,7 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
         entryIndex = index;
         lineIndex = line;
         final Entry entry = current();
+        finished = false;
         lastPosition = resume >= 0 ? resume : (!entry.live ? positions.getInt(entry.key, 0) : 0);
 
         statusNotice.setVisibility(GONE);
@@ -475,6 +478,7 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
         chooseLine.setText("线路 " + (lineIndex + 1) + "/" + entry.urls.size());
         timeline.setVisibility(entry.live ? GONE : VISIBLE);
         timeline.setEnabled(false);
+        timeline.setProgress(0);
         playPause.setEnabled(false);
 
         if (entry.live) {
@@ -576,7 +580,15 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
             mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
                 @Override public void onCompletion(MediaPlayer player) {
                     if (playSeq != mySeq || mediaPlayer != mp) return;
-                    if (!entry.live && entryIndex + 1 < queue.size()) start(entryIndex + 1, 0, -1);
+                    if (entry.live) return;
+                    finished = true;
+                    lastPosition = 0;
+                    positions.edit().remove(entry.key).apply();
+                    if (entryIndex + 1 < queue.size()) start(entryIndex + 1, 0, -1);
+                    else {
+                        panel.setVisibility(VISIBLE);
+                        updateControls();
+                    }
                 }
             });
             mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
@@ -902,7 +914,10 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
         }
         if (!prepared || mediaPlayer == null) return;
         if (isPlaying()) mediaPlayer.pause();
-        else mediaPlayer.start();
+        else {
+            finished = false;
+            mediaPlayer.start();
+        }
         updateControls();
         refreshHide();
     }
@@ -923,10 +938,10 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
             return;
         }
         if (!prepared || mediaPlayer == null) return;
-        playPause.setText(isPlaying() ? "暂停" : "播放");
+        playPause.setText(finished ? "重播" : isPlaying() ? "暂停" : "播放");
         int dur = mediaPlayer.getDuration();
         int pos = mediaPlayer.getCurrentPosition();
-        if (pos > 0) lastPosition = pos;
+        if (!finished && pos > 0) lastPosition = pos;
         if (current().live) {
             posView.setText("直播中 · 线路 " + (lineIndex + 1) + "/" + current().urls.size());
         } else if (dur > 0) {
@@ -1042,7 +1057,7 @@ final class LegacyPlaybackSession extends FrameLayout implements SurfaceHolder.C
     }
 
     private void remember() {
-        if (!prepared || mediaPlayer == null || current().live) return;
+        if (finished || !prepared || mediaPlayer == null || current().live) return;
         int pos = mediaPlayer.getCurrentPosition();
         if (pos > 0) positions.edit().putInt(current().key, pos).apply();
     }

@@ -258,6 +258,7 @@ public class MainActivity extends Activity {
         if (file.endsWith(".html")) return "text/html";
         if (file.endsWith(".js")) return "application/javascript";
         if (file.endsWith(".css")) return "text/css";
+        if (file.endsWith(".svg")) return "image/svg+xml";
         if (file.endsWith(".png")) return "image/png";
         if (file.endsWith(".webmanifest")) return "application/manifest+json";
         return "text/plain";

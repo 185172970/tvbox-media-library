@@ -1,21 +1,26 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { NavLink, Route, Routes, useLocation, useMatch } from 'react-router-dom'
 import { Sidebar } from '@/components/Sidebar'
 import { TopBar } from '@/components/TopBar'
 import { Toasts } from '@/components/Toasts'
 import { useApp } from '@/store/useApp'
 import { Home } from '@/pages/Home'
-import { Search } from '@/pages/Search'
-import { Detail } from '@/pages/Detail'
-import { Player } from '@/pages/Player'
-import { Live } from '@/pages/Live'
-import { Library } from '@/pages/Library'
-import { Sites } from '@/pages/Sites'
-import { Settings } from '@/pages/Settings'
+import { Welcome } from '@shared/Welcome'
+import { Icon } from '@shared/Icon'
+import { DeferredView } from '@shared/DeferredView'
 import '@/styles/pages.css'
+
+const Search = lazy(() => import('@/pages/Search').then((m) => ({ default: m.Search })))
+const Detail = lazy(() => import('@/pages/Detail').then((m) => ({ default: m.Detail })))
+const Player = lazy(() => import('@/pages/Player').then((m) => ({ default: m.Player })))
+const Live = lazy(() => import('@/pages/Live').then((m) => ({ default: m.Live })))
+const Library = lazy(() => import('@/pages/Library').then((m) => ({ default: m.Library })))
+const Sites = lazy(() => import('@/pages/Sites').then((m) => ({ default: m.Sites })))
+const Settings = lazy(() => import('@/pages/Settings').then((m) => ({ default: m.Settings })))
 
 export default function App(): JSX.Element {
   const ready = useApp((s) => s.ready)
+  const [bootFailed, setBootFailed] = useState(false)
   const init = useApp((s) => s.init)
   const sources = useApp((s) => s.sources)
   const activePlay = useApp((s) => s.activePlay)
@@ -45,7 +50,7 @@ export default function App(): JSX.Element {
   }, [location.pathname, playMatch])
 
   useEffect(() => {
-    void init()
+    void init().catch(() => setBootFailed(true))
   }, [init])
 
   // 进入任意播放路由时同步到全局保活会话；离开到设置/其它页时保持播放器常驻不销毁
@@ -72,7 +77,12 @@ export default function App(): JSX.Element {
     return (
       <div className="boot">
         <div className="boot-logo">T</div>
-        <div className="boot-text">正在加载本地配置…</div>
+        {bootFailed ? (
+          <div className="view-status" role="alert">
+            读取本地配置失败，请检查数据目录。
+            <button className="btn" onClick={() => window.location.reload()}>重新加载</button>
+          </div>
+        ) : <div className="boot-text">正在加载本地配置…</div>}
       </div>
     )
   }
@@ -96,20 +106,24 @@ export default function App(): JSX.Element {
         >
           {activePlay ? (
             <div style={{ display: isPlayingRoute ? 'block' : 'none' }}>
-              <Player session={activePlay} active={isPlayingRoute} />
+              <DeferredView label="播放器" resetKey={activePlay.path}>
+                <Player session={activePlay} active={isPlayingRoute} />
+              </DeferredView>
             </div>
           ) : null}
-          <Routes>
-            <Route path="/" element={noSources ? <FirstRun /> : <Home />} />
-            <Route path="/search" element={<Search />} />
-            <Route path="/detail/:siteKey/:vodId" element={<Detail />} />
-            <Route path="/play/:siteKey/:vodId/:lineIndex/:epIndex" element={null} />
-            <Route path="/live" element={<Live />} />
-            <Route path="/library" element={<Library />} />
-            <Route path="/sites" element={<Sites />} />
-            <Route path="/settings" element={<Settings />} />
-            <Route path="*" element={noSources ? <FirstRun /> : <Home />} />
-          </Routes>
+          <DeferredView label="页面" resetKey={location.pathname}>
+            <Routes>
+              <Route path="/" element={noSources ? <FirstRun /> : <Home />} />
+              <Route path="/search" element={<Search />} />
+              <Route path="/detail/:siteKey/:vodId" element={<Detail />} />
+              <Route path="/play/:siteKey/:vodId/:lineIndex/:epIndex" element={null} />
+              <Route path="/live" element={<Live />} />
+              <Route path="/library" element={<Library />} />
+              <Route path="/sites" element={<Sites />} />
+              <Route path="/settings" element={<Settings />} />
+              <Route path="*" element={noSources ? <FirstRun /> : <Home />} />
+            </Routes>
+          </DeferredView>
         </main>
       </div>
       <Toasts />
@@ -121,45 +135,11 @@ export default function App(): JSX.Element {
 function FirstRun(): JSX.Element {
   return (
     <div className="page">
-      <div className="first-run">
-        <div className="first-run-logo">T</div>
-        <h1 className="first-run-title">欢迎使用 TVBox Media Library</h1>
-        <p className="first-run-desc">
-          添加包含自有或已获授权媒体的 JSON 配置源，即可搜索、浏览和播放。
-        </p>
-        <div className="first-run-actions">
-          <NavLink to="/settings" className="btn btn-primary">
-            前往添加配置源
-          </NavLink>
-          <NavLink to="/sites" className="btn">
-            查看影视源
-          </NavLink>
-        </div>
-
-        <div className="first-run-steps">
-          <div className="first-run-step">
-            <span className="first-run-num">1</span>
-            <div>
-              <b>添加配置源</b>
-              <div className="text-3 fs-12">填入订阅 URL，或选择一个本地 .json 配置文件</div>
-            </div>
-          </div>
-          <div className="first-run-step">
-            <span className="first-run-num">2</span>
-            <div>
-              <b>启用影视源</b>
-              <div className="text-3 fs-12">在「影视源」页测试连通性，关掉速度慢或失效的站点</div>
-            </div>
-          </div>
-          <div className="first-run-step">
-            <span className="first-run-num">3</span>
-            <div>
-              <b>搜索并播放</b>
-              <div className="text-3 fs-12">顶部搜索框回车即可同时查询全部站点</div>
-            </div>
-          </div>
-        </div>
-      </div>
+      <Welcome desktop addSource={
+        <NavLink to="/settings" className="btn btn-primary">
+          <Icon name="plus" /> 添加配置源
+        </NavLink>
+      } />
     </div>
   )
 }
