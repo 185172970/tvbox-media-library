@@ -39,6 +39,12 @@ Open **Assets** on the [release page](https://github.com/185172970/tvbox-media-l
 }
 ```
 
+### Optional IPTV test playlist
+
+The [M3U playlist](samples/verified-live.m3u) groups channels by Hong Kong, Macao, Taiwan and mainland China. Web and modern Android users can import the file directly. The app reads its bundled copy locally after you opt in. Streaming still requires a network connection. Availability varies by region, provider and broadcast schedule.
+
+Run `npm run check:live` with curl and FFmpeg on the target network. The [verification notes](docs/live-check.md) describe the two rounds of decoding and the 80% minimum for each region.
+
 ## Playback and troubleshooting
 
 - **Missing guide data**. Web and Android can read XMLTV or a TVBox / DIYP JSON guide. Check the channel name, `tvg-id`, guide date and M3U header (`x-tvg-url` or `url-tvg`).

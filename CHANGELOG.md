@@ -1,5 +1,11 @@
 # 更新日志
 
+## v0.1.14
+
+- 收录 16 个 HTTPS 频道，香港 1 个、澳门 1 个、台湾 3 个、大陆 11 个。发布前两轮取样全部通过，澳门综艺在累计 11 次检查中有 2 次超时。单一网络出口的短时结果无法代表大陆各运营商。查看[检测记录](https://github.com/185172970/tvbox-media-library/blob/v0.1.14/docs/live-check.md)或[下载 M3U 清单](https://raw.githubusercontent.com/185172970/tvbox-media-library/v0.1.14/samples/verified-live.m3u)。
+- 内置测试直播改用随安装包提供的香港、澳门、台湾和大陆分区 M3U。移除旧聚合订阅，保留用户导入的列表和动态取流能力。
+- 新增 `npm run check:live`，逐频道验证视频解码、分片更新和各地区 80% 通过率。
+
 ## v0.1.13
 
 - 桌面和 Web 首次进入可试播随应用提供的短片。拆分页面和播放组件，首页只加载必要的脚本。

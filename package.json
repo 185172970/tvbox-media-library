@@ -1,6 +1,6 @@
 {
   "name": "tvbox-media-library",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "TVBox Media Library - 全平台开源媒体库与本地播放器（Windows / macOS / Web / Android / Android TV / Android 4.4）",
   "author": "185172970",
   "license": "MIT",
@@ -17,6 +17,7 @@
     "test:epg": "node --test scripts/test-epg-and-tree.mjs",
     "test:review": "node --test scripts/test-review-regressions.mjs",
     "test:live": "node --test scripts/test-live-provider.mjs",
+    "check:live": "node scripts/check-live.mjs",
     "test": "npm run test:filters && npm run test:media && npm run test:epg && npm run test:review && npm run test:live",
     "dev:web": "vite --config vite.web.config.ts",
     "build:web": "tsc --noEmit -p tsconfig.cross.json && vite build --config vite.web.config.ts && node scripts/build-web-assets.mjs",

@@ -240,7 +240,7 @@ public class MainActivity extends Activity {
 
     private ParsedSources readInitialConfig() {
         if (prefs.getBoolean(KEY_TEST_SOURCE_ENABLED, false)) {
-            return parseConfigText(readBundledTestSource());
+            return parseConfigText(readBundledAsset("bundled-sources.json"));
         }
         String saved = prefs.getString(KEY_CONFIG_JSON, "");
         if (saved != null && !prefs.getBoolean(KEY_USER_CONFIG_IMPORTED, false) && isOldBundledConfig(saved)) {
@@ -289,8 +289,8 @@ public class MainActivity extends Activity {
         }
     }
 
-    private String readBundledTestSource() {
-        try (InputStream in = getAssets().open("bundled-sources.json")) {
+    private String readBundledAsset(String filename) {
+        try (InputStream in = getAssets().open(filename)) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[4096];
             int count;
@@ -333,7 +333,7 @@ public class MainActivity extends Activity {
                         + "请先核实内容使用权限，仅在确认有权使用时继续。原有配置会保留，可随时切回。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("确认导入并启用", (dialog, which) -> configIo.execute(() -> {
-                    ParsedSources config = parseConfigText(readBundledTestSource());
+                    ParsedSources config = parseConfigText(readBundledAsset("bundled-sources.json"));
                     if (config.isEmpty()) {
                         postBanner("读取内置测试配置失败。");
                     } else if (prefs.edit().putBoolean(KEY_TEST_SOURCE_ENABLED, true).commit()) {
@@ -802,6 +802,9 @@ public class MainActivity extends Activity {
                                 parsed.add(new LegacyPlaybackSession.Entry("dynamic:" + channel.id, channel.name, "", channel.group,
                                         "", "", urls, Collections.<String, String>emptyMap(), true));
                             }
+                        } else if (prefs.getBoolean(KEY_TEST_SOURCE_ENABLED, false)
+                                && live.url.equals("https://raw.githubusercontent.com/185172970/tvbox-media-library/main/samples/verified-live.m3u")) {
+                            parsed = parseLiveChannels(readBundledAsset("verified-live.m3u"), playlistEpgUrls);
                         } else {
                             SourceReader.Result res = SourceReader.read(live.url, null, 10_000);
                             parsed = parseLiveChannels(res.text, playlistEpgUrls);

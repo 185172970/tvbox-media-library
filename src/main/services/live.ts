@@ -1,5 +1,7 @@
 import type { LiveGroupEntry, LiveResult, LiveSourceStat, ParsedConfig } from '@shared/types'
 import { parseLiveContent } from '@shared/livePlaylist'
+import { BUNDLED_LIVE_PLAYLIST, BUNDLED_LIVE_URL } from '@shared/bundledLive'
+import { TEST_SOURCE_ID } from '@shared/testSource'
 import type { RawChannel } from '@shared/livePlaylist'
 import { isHttpUrl } from '@shared/liveUrl'
 import { getSettings } from './settings'
@@ -11,7 +13,7 @@ import { loadDynamicLiveCatalog } from './liveProvider'
 /**
  * 电视直播源的解析。
  *
- * 配置里的 lives 只有元信息（name / type / url / epg），真正的内容要另外拉一次。
+ * 内置清单在本地解析，其余订阅按配置地址读取。
  * 两种格式都要吃：
  *   · m3u —— 标准的 #EXTM3U / #EXTINF:-1 tvg-name="..." group-title="...",显示名
  *   · txt —— 国内常见的「分组名,#genre#」开头，随后每行「频道名,地址」
@@ -91,6 +93,7 @@ export async function loadLive(force = false): Promise<LiveResult> {
   const gen = generation
 
   const list = await listSources()
+  const bundled = list.some((s) => s.enabled && s.kind === 'bundled' && s.id === TEST_SOURCE_ID)
   const parsed = list
     .filter((s) => s.enabled)
     .map((s) => getParsed(s.id))
@@ -106,7 +109,9 @@ export async function loadLive(force = false): Promise<LiveResult> {
       try {
         const channels = isDynamicLiveCatalog(source.url)
           ? await loadDynamicLiveCatalog(force)
-          : parseLiveContent(await fetchText(source.url, { timeout: settings.timeout }))
+          : parseLiveContent(bundled && source.url === BUNDLED_LIVE_URL
+            ? BUNDLED_LIVE_PLAYLIST
+            : await fetchText(source.url, { timeout: settings.timeout }))
         if (!channels.length) {
           stats.push({ ...source, channels: 0, error: '没有解析出任何频道，格式可能不兼容' })
           return

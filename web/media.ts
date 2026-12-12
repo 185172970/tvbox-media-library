@@ -36,6 +36,7 @@ import type {
   Vod
 } from '../src/shared/types'
 import bundledTestConfig from '../samples/public-sources.json?raw'
+import { BUNDLED_LIVE_PLAYLIST, BUNDLED_LIVE_URL } from '../src/shared/bundledLive'
 import { TEST_SOURCE_CONSENT_VERSION, TEST_SOURCE_ID, TEST_SOURCE_NAME } from '../src/shared/testSource'
 
 export interface HomeSectionSpec {
@@ -325,6 +326,14 @@ export function buildBundledTestSource(): Source {
     channels: []
   })
   return { ...source, bundledVersion: TEST_SOURCE_CONSENT_VERSION }
+}
+
+export function restoreTestSource(source: Source): Source {
+  if (source.id !== TEST_SOURCE_ID) return source
+  if (source.bundledVersion !== TEST_SOURCE_CONSENT_VERSION) return { ...source, enabled: false }
+  if (source.playlists.length === 1 && source.playlists[0].url === BUNDLED_LIVE_URL) return source
+  const { playlists, epgUrls } = buildBundledTestSource()
+  return { ...source, playlists, epgUrls }
 }
 
 export function episodeQueue(
@@ -666,6 +675,7 @@ export async function loadChannels(
   onUpdate?: (result: ChannelResult) => void
 ): Promise<ChannelResult> {
   const dynamicSupported = typeof window !== 'undefined' && window.TVBoxNative?.supportsDynamicLive?.() === true
+  const bundled = sources.some((s) => s.id === TEST_SOURCE_ID && s.bundledVersion === TEST_SOURCE_CONSENT_VERSION)
   const feeds = [...new Map(sources.flatMap((source) => source.playlists)
     .filter((feed) => dynamicSupported || !isDynamicLiveCatalog(feed.url))
     .map((feed) => [feed.url, feed])).values()]
@@ -688,7 +698,9 @@ export async function loadChannels(
   await Promise.all(feeds.map(async ({ name, url }, index) => {
     try {
       const dynamic = isDynamicLiveCatalog(url)
-      const document = await readSource(url, signal, dynamic ? 25000 : 12000)
+      const document = bundled && url === BUNDLED_LIVE_URL
+        ? { text: BUNDLED_LIVE_PLAYLIST, url }
+        : await readSource(url, signal, dynamic ? 25000 : 12000)
       if (signal?.aborted) return
       const parsed = dynamic ? { channels: parseDynamicLiveCatalog(JSON.parse(document.text)), epgUrls: [] as string[] }
         : parseChannelsWithEpg(document.text, document.url, name)

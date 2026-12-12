@@ -8,11 +8,11 @@ import { Icon, type IconName } from '../src/shared/Icon'
 import { formatClock } from '../src/shared/mediaMeta'
 import { position, useSaved } from './storage'
 import {
-  clearWebHomeCache, getAverageLatency, httpUrl, importSource, loadHomeSectionsWeb, mediaUrl, readSource, recentSeries
+  clearWebHomeCache, getAverageLatency, httpUrl, importSource, loadHomeSectionsWeb, mediaUrl, readSource, recentSeries, restoreTestSource
 } from './media'
 import type { ActiveMedia, Media, Source, WebHomeSection } from './media'
 import type { LanPushPayload } from './platform'
-import { TEST_SOURCE_CONSENT_VERSION, TEST_SOURCE_ID } from '../src/shared/testSource'
+import { TEST_SOURCE_ID } from '../src/shared/testSource'
 import type { Site } from '../src/shared/types'
 import { useRemote } from './remote'
 import './style.css'
@@ -307,11 +307,7 @@ function App() {
   const [catalogVisited, setCatalogVisited] = useState(false)
   const [quickSearch, setQuickSearch] = useState<{ keyword: string; seq: number }>({ keyword: '', seq: 0 })
   const [storedSources, saveSources] = useSaved<Source[]>('tvbox:sources', [])
-  const sources = useMemo(() => storedSources.map((source) => (
-    source.id === TEST_SOURCE_ID && source.bundledVersion !== TEST_SOURCE_CONSENT_VERSION && source.enabled !== false
-      ? { ...source, enabled: false }
-      : source
-  )), [storedSources])
+  const sources = useMemo(() => storedSources.map(restoreTestSource), [storedSources])
   const [favorites, saveFavorites] = useSaved<Media[]>('tvbox:favorites', [])
   const [recent, saveRecent] = useSaved<ActiveMedia[]>('tvbox:recent', [])
   const [customEpg, saveCustomEpg] = useSaved<string>('tvbox:customEpg', '')

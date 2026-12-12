@@ -9,6 +9,7 @@ import {
   httpUrl,
   readSource
 } from './media'
+import { BUNDLED_CHANNEL_COUNT, BUNDLED_LIVE_URL } from '../src/shared/bundledLive'
 import { TEST_SOURCE_ID, TEST_SOURCE_NOTICE } from '../src/shared/testSource'
 import type { Source } from './media'
 
@@ -234,11 +235,13 @@ export function Sources({
             {sources.map((source) => {
               const { origin } = source
               const enabled = source.enabled !== false
+              const channelCount = source.id === TEST_SOURCE_ID && source.playlists.some(p => p.url === BUNDLED_LIVE_URL)
+                ? BUNDLED_CHANNEL_COUNT : source.channels.length
               return (
                 <li key={source.id}>
                   <div>
                     <strong>{source.name}</strong>
-                    <small>{source.sites.length} 个媒体源 · {source.playlists.length} 个列表 · {source.channels.length} 个频道</small>
+                    <small>{source.sites.length} 个媒体源 · {source.playlists.length} 个列表 · {channelCount} 个频道</small>
                     {source.refreshedAt && <small>更新于 {new Date(source.refreshedAt).toLocaleString()}</small>}
                   </div>
                   <div className="source-actions">

@@ -1,5 +1,5 @@
 export const TEST_SOURCE_ID = 'bundled-public-sources'
-export const TEST_SOURCE_NAME = '公开测试源（国内直连优化）'
+export const TEST_SOURCE_NAME = '公开测试源（含港澳台直播）'
 export const TEST_SOURCE_CONSENT_VERSION = 'opt-in-v1'
 
 export const TEST_SOURCE_NOTICE =

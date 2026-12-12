@@ -254,3 +254,54 @@ test('中英文 README 的配置和直播列表示例能直接导入', async () 
     await server.close()
   }
 })
+
+test('内置直播清单离线加载，四区名称和 HTTPS 线路唯一，升级保留用户配置与授权状态', async () => {
+  const server = await makeServer()
+  const previousWindow = globalThis.window
+  const previousFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url) => { requests.push(url); throw new Error('offline') }
+  globalThis.window = { setTimeout, clearTimeout, __TAURI_INTERNALS__: { invoke: async (command) => {
+    if (command === 'native_http_request') requests.push(command)
+    return null
+  } } }
+  try {
+    const { buildBundledTestSource, restoreTestSource, loadChannels } = await server.ssrLoadModule(fromRoot('web/media.ts'))
+    const current = buildBundledTestSource()
+    const playlists = [{ name: '旧清单', url: 'https://old.example/list.m3u' }]
+    const old = { ...current, playlists, epgUrls: ['https://old.example/epg'] }
+    const custom = { ...old, id: 'user' }
+    assert.equal(restoreTestSource(custom), custom)
+    assert.equal(restoreTestSource({ ...old, enabled: false }).enabled, false)
+    assert.equal(restoreTestSource({ ...old, bundledVersion: undefined }).enabled, false)
+    const restored = restoreTestSource(old)
+    assert.deepEqual(restored.epgUrls, current.epgUrls)
+    assert.deepEqual(restored.playlists, current.playlists)
+    const result = await loadChannels([restored])
+    assert.deepEqual(result.errors, [])
+    const { channels } = result
+    assert.deepEqual([...new Set(channels.map(c => c.group))], ['香港', '澳门', '台湾', '大陆'])
+    assert.equal(new Set(channels.map(c => c.name)).size, channels.length)
+    assert.equal(new Set(channels.map(c => c.url)).size, channels.length)
+    assert.ok(channels.every(c => /^https:\/\/[^?#]+\.m3u8$/.test(c.url)))
+
+    const store = await server.ssrLoadModule(fromRoot('src/main/services/store.ts'))
+    const sources = await server.ssrLoadModule(fromRoot('src/main/services/sources.ts'))
+    const { loadLive } = await server.ssrLoadModule(fromRoot('src/main/services/live.ts'))
+    const bundled = { id: current.id, name: '测试', kind: 'bundled', url: current.id, enabled: true, raw: { lives: playlists } }
+    const user = { ...bundled, id: 'user', kind: 'url', enabled: false }
+    store.writeStore('sources', [bundled, user])
+    await sources.hydrate()
+    assert.deepEqual((await sources.listSources())[1], user)
+    const desktop = await loadLive(true)
+    await store.flushStore()
+    assert.deepEqual(requests, [])
+    assert.equal(desktop.total, channels.length)
+    assert.deepEqual(desktop.groups.flatMap(g => g.channels.map(c => c.urls[0].url)).sort(),
+      channels.map(c => c.url).sort())
+  } finally {
+    globalThis.fetch = previousFetch
+    globalThis.window = previousWindow
+    await server.close()
+  }
+})

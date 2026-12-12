@@ -79,11 +79,15 @@ https://example.org/live/index.m3u8
 示例频道,https://example.org/live/index.m3u8
 ```
 
-### 内置测试源在哪里？
+### 如何导入港澳台 IPTV 直播测试源？
 
 - Windows / macOS 在「设置 → 配置源」选择「一键导入测试源」。
 - Web、Android 手机和 Android TV 在「来源」或「扫码配源」操作。Android 4.4 兼容版从首页操作，可用「切回我的配置」退出。
-- [测试清单](samples/public-sources.json)包含第三方地址，确认后才启用。原有自定义配置会保留，更新后可重新导入清单。第三方服务的可用性会变化。
+- 只想看直播时，可将[分区 M3U 清单](samples/verified-live.m3u)保存为文件，在 Web 或新版 Android 上直接导入。完整的[测试配置](samples/public-sources.json)还包含点播站点，确认后才启用。
+
+香港、澳门、台湾和大陆频道按地区分组。内置清单随安装包提供，打开频道列表无需等待远端订阅，播放仍需联网。升级时更新已导入的测试清单，保留自定义订阅和停用状态。动态直播目录已从测试清单移除，客户端仍支持手动配置。
+
+频道可能受地区、节目时段和运营商影响。可查看[直播源实测记录与本地复测方法](docs/live-check.md)，在目标网络用 `npm run check:live` 检查 HLS 分片能否解码和持续更新。
 
 ## 播放体验与快捷键
 

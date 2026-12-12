@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { NavLink } from 'react-router-dom'
+import { BUNDLED_CHANNEL_COUNT } from '@shared/bundledLive'
 import { TEST_SOURCE_NOTICE } from '@shared/testSource'
 import { PRELOAD_MODE_LIST, normalizePreloadMode, resolvePreloadProfile } from '@shared/preload'
 import type {
@@ -209,7 +210,8 @@ export function Settings(): JSX.Element {
                         </div>
                       </div>
                       <span className="fs-12 text-3 nowrap">
-                        站点 {source.siteCount} · 直播 {source.liveCount} · 解析 {source.parseCount}
+                        站点 {source.siteCount} · {source.kind === 'bundled'
+                          ? `频道 ${BUNDLED_CHANNEL_COUNT}` : `直播列表 ${source.liveCount}`} · 解析 {source.parseCount}
                       </span>
                       <span className="fs-12 text-3 nowrap">{relativeTime(source.lastSync)}</span>
                       <div className="list-row-actions">

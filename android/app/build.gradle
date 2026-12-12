@@ -10,8 +10,8 @@ android {
         applicationId 'io.github.u185172970.medialibrary'
         minSdk 26
         targetSdk 36
-        versionCode 14
-        versionName '0.1.13'
+        versionCode 15
+        versionName '0.1.14'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
@@ -95,6 +95,7 @@ def syncWeb = tasks.register('syncWeb', Sync) {
     def webOutput = rootProject.file('../dist-web')
     def bundledSample = rootProject.file('../samples/public-sources.json')
     from(webOutput) { into 'web' }
+    from(rootProject.file('../samples/verified-live.m3u'))
     from(bundledSample) { rename { 'bundled-sources.json' } }
     into layout.buildDirectory.dir('generated/web-assets')
     doFirst {
