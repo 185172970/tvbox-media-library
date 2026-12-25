@@ -331,8 +331,11 @@ export function buildBundledTestSource(): Source {
 export function restoreTestSource(source: Source): Source {
   if (source.id !== TEST_SOURCE_ID) return source
   if (source.bundledVersion !== TEST_SOURCE_CONSENT_VERSION) return { ...source, enabled: false }
-  if (source.playlists.length === 1 && source.playlists[0].url === BUNDLED_LIVE_URL) return source
   const { playlists, epgUrls } = buildBundledTestSource()
+  const samePlaylists =
+    source.playlists.length === playlists.length &&
+    source.playlists.every((p, i) => p.url === playlists[i].url && p.name === playlists[i].name)
+  if (samePlaylists) return source
   return { ...source, playlists, epgUrls }
 }
 

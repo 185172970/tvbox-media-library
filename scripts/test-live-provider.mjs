@@ -255,21 +255,24 @@ test('中英文 README 的配置和直播列表示例能直接导入', async () 
   }
 })
 
-test('内置直播清单离线加载，四区名称和 HTTPS 线路唯一，升级保留用户配置与授权状态', async () => {
+test('内置直播清单恢复为 v0.1.13 的 7 个入口，升级保留用户配置与授权状态', async () => {
   const server = await makeServer()
   const previousWindow = globalThis.window
-  const previousFetch = globalThis.fetch
-  const requests = []
-  globalThis.fetch = async (url) => { requests.push(url); throw new Error('offline') }
-  globalThis.window = { setTimeout, clearTimeout, __TAURI_INTERNALS__: { invoke: async (command) => {
-    if (command === 'native_http_request') requests.push(command)
-    return null
-  } } }
+  globalThis.window = { setTimeout, clearTimeout, __TAURI_INTERNALS__: { invoke: async () => null } }
   try {
-    const { buildBundledTestSource, restoreTestSource, loadChannels } = await server.ssrLoadModule(fromRoot('web/media.ts'))
+    const { buildBundledTestSource, restoreTestSource } = await server.ssrLoadModule(fromRoot('web/media.ts'))
     const current = buildBundledTestSource()
-    const playlists = [{ name: '旧清单', url: 'https://old.example/list.m3u' }]
-    const old = { ...current, playlists, epgUrls: ['https://old.example/epg'] }
+    assert.equal(current.playlists.length, 7)
+    assert.equal(current.playlists[0].url, 'https://live-provider.invalid/catalog')
+    assert.ok(current.playlists.some(p => p.url === 'https://live.hacks.tools/tv/ipv4/categories/hong_kong.m3u'))
+    assert.ok(current.playlists.some(p => p.url === 'https://live.hacks.tools/tv/ipv4/categories/macau.m3u'))
+    assert.ok(current.playlists.some(p => p.url === 'https://live.hacks.tools/tv/ipv4/categories/taiwan.m3u'))
+    assert.ok(current.playlists.some(p => p.url === 'https://raw.githubusercontent.com/rivergod520/iptv2/main/from-the-web/from-the-web.m3u'))
+    assert.ok(current.playlists.some(p => p.url === 'https://live.zbds.top/tv/iptv4.m3u'))
+    assert.ok(current.playlists.some(p => p.url === 'https://live.hacks.tools/tv/iptv4.txt'))
+
+    const oldPlaylists = [{ name: '港澳台与大陆精选', url: 'https://raw.githubusercontent.com/185172970/tvbox-media-library/main/samples/verified-live.m3u' }]
+    const old = { ...current, playlists: oldPlaylists, epgUrls: ['https://old.example/epg'] }
     const custom = { ...old, id: 'user' }
     assert.equal(restoreTestSource(custom), custom)
     assert.equal(restoreTestSource({ ...old, enabled: false }).enabled, false)
@@ -277,30 +280,20 @@ test('内置直播清单离线加载，四区名称和 HTTPS 线路唯一，升�
     const restored = restoreTestSource(old)
     assert.deepEqual(restored.epgUrls, current.epgUrls)
     assert.deepEqual(restored.playlists, current.playlists)
-    const result = await loadChannels([restored])
-    assert.deepEqual(result.errors, [])
-    const { channels } = result
-    assert.deepEqual([...new Set(channels.map(c => c.group))], ['香港', '澳门', '台湾', '大陆'])
-    assert.equal(new Set(channels.map(c => c.name)).size, channels.length)
-    assert.equal(new Set(channels.map(c => c.url)).size, channels.length)
-    assert.ok(channels.every(c => /^https:\/\/[^?#]+\.m3u8$/.test(c.url)))
+    assert.equal(restoreTestSource(restored), restored)
 
     const store = await server.ssrLoadModule(fromRoot('src/main/services/store.ts'))
     const sources = await server.ssrLoadModule(fromRoot('src/main/services/sources.ts'))
-    const { loadLive } = await server.ssrLoadModule(fromRoot('src/main/services/live.ts'))
-    const bundled = { id: current.id, name: '测试', kind: 'bundled', url: current.id, enabled: true, raw: { lives: playlists } }
+    const bundled = { id: current.id, name: '测试', kind: 'bundled', url: current.id, enabled: true, raw: { version: '2026-12-25', lives: oldPlaylists } }
     const user = { ...bundled, id: 'user', kind: 'url', enabled: false }
     store.writeStore('sources', [bundled, user])
     await sources.hydrate()
-    assert.deepEqual((await sources.listSources())[1], user)
-    const desktop = await loadLive(true)
+    const list = await sources.listSources()
+    assert.deepEqual(list[1], user)
+    assert.equal(list[0].liveCount, 7)
+    assert.equal(list[0].raw.version, '2026-12-25-2')
     await store.flushStore()
-    assert.deepEqual(requests, [])
-    assert.equal(desktop.total, channels.length)
-    assert.deepEqual(desktop.groups.flatMap(g => g.channels.map(c => c.urls[0].url)).sort(),
-      channels.map(c => c.url).sort())
   } finally {
-    globalThis.fetch = previousFetch
     globalThis.window = previousWindow
     await server.close()
   }
