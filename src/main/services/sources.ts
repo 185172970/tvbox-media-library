@@ -1,6 +1,5 @@
 import type { ConfigSource, HeaderRule, ParsedConfig } from '@shared/types'
 import { TEST_SOURCE_ID, TEST_SOURCE_NAME } from '@shared/testSource'
-import { BUNDLED_LIVE_URL } from '@shared/bundledLive'
 import { nativeSetHeaderRules } from '@desktop/native'
 import { BUNDLED_CONFIG_VERSION, parseConfig, loadConfigSource } from './config'
 import { getSettings } from './settings'
@@ -52,12 +51,7 @@ export async function hydrate(): Promise<void> {
       if (!bundled && !source.enabled) continue
       const cached = source.raw ? parseConfig(source.raw, { sourceId: source.id, sourceName: source.name }) : undefined
       const cachedVersion = (cached?.raw as { version?: string } | undefined)?.version
-      if (
-        bundled &&
-        (cached?.lives.length !== 1 ||
-          cached.lives[0].url !== BUNDLED_LIVE_URL ||
-          cachedVersion !== BUNDLED_CONFIG_VERSION)
-      ) {
+      if (bundled && cachedVersion !== BUNDLED_CONFIG_VERSION) {
         // 更新旧安装包缓存的内置目录，不改变启用状态或用户修改过的配置源。
         await syncSource(source.id)
       } else if (source.enabled && cached) {
