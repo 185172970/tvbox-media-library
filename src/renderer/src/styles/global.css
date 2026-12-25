@@ -104,9 +104,8 @@ textarea {
 }
 
 .page {
+  width: 100%;
   padding: var(--gap-xl) calc(var(--gap-xl) + 4px) 56px;
-  max-width: 1720px;
-  margin: 0 auto;
   animation: page-in 220ms var(--ease);
 }
 

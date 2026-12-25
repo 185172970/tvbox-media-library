@@ -1,5 +1,6 @@
 {
   "format": "tvbox-desktop/1",
+  "version": "2026-12-25",
   "name": "公开测试源（含港澳台直播）",
   "notice": "该清单中的点播、直播和节目表地址由第三方提供。可用性及内容授权范围需自行确认，请仅使用自有或已获得授权的媒体。",
   "sites": [
@@ -18,31 +19,24 @@
       "searchable": 1
     },
     {
-      "key": "hongniu",
-      "name": "红牛资源",
-      "type": "cms",
-      "api": "https://www.hongniuzy2.com/api.php/provide/vod/",
-      "searchable": 1
-    },
-    {
       "key": "ffzy",
       "name": "非凡资源",
       "type": "cms",
-      "api": "http://cj.ffzyapi.com/api.php/provide/vod/",
+      "api": "https://api.ffzyapi.com/api.php/provide/vod/",
       "searchable": 1
     },
     {
-      "key": "suoni",
-      "name": "索尼资源",
+      "key": "lzi",
+      "name": "量子资源",
       "type": "cms",
-      "api": "https://suoniapi.com/api.php/provide/vod/",
+      "api": "https://lzzyapi.com/api.php/provide/vod/",
       "searchable": 1
     },
     {
-      "key": "zuid",
-      "name": "最大资源",
+      "key": "bfzy",
+      "name": "暴风资源",
       "type": "cms",
-      "api": "https://api.zuidapi.com/api.php/provide/vod",
+      "api": "https://apibfzy.com/api.php/provide/vod/",
       "searchable": 1
     },
     {
@@ -53,27 +47,6 @@
       "searchable": 1
     },
     {
-      "key": "jisu",
-      "name": "极速资源",
-      "type": "cms",
-      "api": "https://jszyapi.com/api.php/provide/vod/",
-      "searchable": 1
-    },
-    {
-      "key": "dyttzy",
-      "name": "电影天堂资源",
-      "type": "cms",
-      "api": "https://caiji.dyttzyapi.com/api.php/provide/vod",
-      "searchable": 1
-    },
-    {
-      "key": "bdzy",
-      "name": "百度资源",
-      "type": "cms",
-      "api": "https://api.apibdzy.com/api.php/provide/vod/",
-      "searchable": 1
-    },
-    {
       "key": "hhzy",
       "name": "火狐资源",
       "type": "cms",
@@ -81,48 +54,67 @@
       "searchable": 1
     },
     {
-      "key": "subo",
-      "name": "素博资源",
+      "key": "jisu",
+      "name": "极速资源",
       "type": "cms",
-      "api": "https://subocaiji.com/api.php/provide/vod",
+      "api": "https://jszyapicj.com/api.php/provide/vod",
       "searchable": 1
     },
     {
       "key": "zy360",
       "name": "360资源",
       "type": "cms",
-      "api": "https://360zy.com/api.php/provide/vod/",
+      "api": "https://360zyzz.com/api.php/provide/vod",
       "searchable": 1
     },
     {
-      "key": "bfzy",
-      "name": "暴风资源",
+      "key": "subo",
+      "name": "速播资源",
       "type": "cms",
-      "api": "https://app.bfzyapi.com/api.php/provide/vod/",
+      "api": "https://subocj.com/api.php/provide/vod",
       "searchable": 1
     },
     {
       "key": "ruyi",
       "name": "如意资源",
       "type": "cms",
-      "api": "https://cj.rycjapi.com/api.php/provide/vod",
+      "api": "https://cj.rytvapi.com/api.php/provide/vod/",
       "searchable": 1
     },
     {
-      "key": "lzi",
-      "name": "量子资源",
+      "key": "juliang",
+      "name": "巨量资源",
       "type": "cms",
-      "api": "https://cj.lziapi.com/api.php/provide/vod",
+      "api": "https://api.juliang.live/api/provide/vod/",
       "searchable": 1
-    }
-  ],
-  "headers": [
+    },
     {
-      "host": "*.ffzy-online2.com",
-      "header": {
-        "User-Agent": "Mozilla/5.0",
-        "Referer": "https://whstyysj.com/"
-      }
+      "key": "uku",
+      "name": "尤酷资源",
+      "type": "cms",
+      "api": "https://api.ukuapi88.com/api.php/provide/vod/",
+      "searchable": 1
+    },
+    {
+      "key": "changzhang",
+      "name": "厂长资源",
+      "type": "cms",
+      "api": "https://api.changzhang.tv/api.php/provide/vod/",
+      "searchable": 1
+    },
+    {
+      "key": "yyzy",
+      "name": "优质资源",
+      "type": "cms",
+      "api": "https://api.yyzy-tv.vip/inc/apijson.php",
+      "searchable": 1
+    },
+    {
+      "key": "jinying",
+      "name": "金鹰资源",
+      "type": "cms",
+      "api": "https://jyzyapi.com/provide/vod/from/jinyingm3u8/at/json",
+      "searchable": 1
     }
   ],
   "lives": [
@@ -136,11 +128,11 @@
   "tvboxDesktop": {
     "home": {
       "sections": [
-        { "title": "电影 · 最近更新", "site": "dyttzy" },
         { "title": "电影 · 动作片", "site": "ffzy", "typeId": 6 },
+        { "title": "电影 · 科幻片", "site": "huya", "typeId": 12 },
         { "title": "电视剧 · 国产剧", "site": "wujin", "typeId": 13 },
-        { "title": "动漫 · 最近更新", "site": "guangsu", "typeId": 42 },
-        { "title": "综艺 · 最近更新", "site": "huya" }
+        { "title": "动漫 · 中国动漫", "site": "guangsu", "typeId": 41 },
+        { "title": "综艺 · 大陆综艺", "site": "huya", "typeId": 38 }
       ]
     }
   }

@@ -2479,6 +2479,7 @@
 }
 
 .player-stage {
+  max-height: calc(100vh - 220px);
   border-radius: var(--radius-xl);
   border: 1px solid var(--border-strong);
   box-shadow: 0 22px 60px rgba(0, 0, 0, 0.55);
@@ -2917,6 +2918,7 @@
 .page-player.theater .player-layout { grid-template-columns: minmax(0, 1fr); }
 .page-player.theater .player-stage { max-height: calc(100vh - 190px); border-radius: var(--radius); }
 .page-player.theater .player-side { display: none; }
+.page > .welcome { max-width: none; }
 @media (max-width: 1240px) {
   .player-layout { grid-template-columns: minmax(0, 1fr) 275px; gap: var(--gap-l); }
   .player-side { padding: 12px; }
