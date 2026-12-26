@@ -1313,9 +1313,13 @@
 }
 
 .live-stage-wrap {
+  --live-stage-max-h: max(320px, calc(100vh - 280px));
   display: flex;
   flex-direction: column;
   gap: var(--gap-s);
+  width: 100%;
+  max-width: calc(var(--live-stage-max-h) * 16 / 9);
+  margin: 0 auto;
 }
 
 .live-stage-head {
@@ -1332,8 +1336,10 @@
 }
 
 .live-stage {
+  position: relative;
+  width: 100%;
   aspect-ratio: 16 / 9;
-  max-height: 46vh;
+  max-height: var(--live-stage-max-h);
   border-radius: var(--radius-l);
   overflow: hidden;
   background: #000;
