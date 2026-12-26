@@ -557,11 +557,13 @@ export function Live(): JSX.Element {
                 </div>
               </div>
             ) : null}
+          </div>
 
+          <aside className="live-channels-panel" aria-label="频道列表">
             <div className="live-channels-head">
               <span>
                 共 {channels.length} 个频道
-                {hidden ? ` · 其中 ${hidden} 个没探到可用线路` : ''}
+                {hidden ? ` · ${hidden} 不可用` : ''}
               </span>
               <span className="grow" />
               {hidden || showDead ? (
@@ -570,7 +572,7 @@ export function Live(): JSX.Element {
                   className="btn btn-ghost btn-sm"
                   onClick={() => setShowDead((v) => !v)}
                 >
-                  {showDead ? `隐藏这 ${hidden} 个不可用` : `显示 ${hidden} 个不可用`}
+                  {showDead ? '隐藏不可用' : `显示 ${hidden}`}
                 </button>
               ) : null}
             </div>
@@ -606,7 +608,7 @@ export function Live(): JSX.Element {
                 </div>
               ) : null}
             </div>
-          </div>
+          </aside>
         </div>
       ) : null}
     </div>

@@ -1222,7 +1222,7 @@
 
 .live-layout {
   display: grid;
-  grid-template-columns: 176px minmax(0, 1fr);
+  grid-template-columns: 188px minmax(0, 1fr) 260px;
   gap: var(--gap-l);
   align-items: start;
 }
@@ -1380,16 +1380,35 @@
   line-height: 1.6;
 }
 
+.live-channels-panel {
+  position: sticky;
+  top: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--bg-2);
+  padding: var(--gap-s);
+  max-height: calc(100vh - 168px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-s);
+  min-width: 0;
+}
+
 .live-channels {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
-  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 2px;
 }
 
 .live-channel {
   display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
   min-width: 0;
   padding: 9px var(--gap-s);
   border: 1px solid var(--border);
@@ -1433,10 +1452,12 @@
 
 /* 线路体检：整组的汇总行 + 被判定不可用的频道 */
 .live-channels-head {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: var(--gap-s);
-  margin-bottom: var(--gap-s);
+  padding: 2px 4px 4px;
+  border-bottom: 1px solid var(--border);
   font-size: 12px;
   color: var(--text-3);
 }
@@ -2509,10 +2530,11 @@
 
 /* ---------- 电视直播工作室布局 ---------- */
 .live-layout {
-  grid-template-columns: 196px minmax(0, 1fr);
+  grid-template-columns: 196px minmax(0, 1fr) 260px;
 }
 
-.live-groups {
+.live-groups,
+.live-channels-panel {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-l);
@@ -2925,9 +2947,15 @@
 .page-player.theater .player-stage { max-height: calc(100vh - 190px); border-radius: var(--radius); }
 .page-player.theater .player-side { display: none; }
 .page > .welcome { max-width: none; }
+@media (min-width: 1680px) {
+  .live-layout { grid-template-columns: 196px minmax(0, 1fr) 280px; }
+}
 @media (max-width: 1240px) {
   .player-layout { grid-template-columns: minmax(0, 1fr) 275px; gap: var(--gap-l); }
   .player-side { padding: 12px; }
+  .live-layout { grid-template-columns: 176px minmax(0, 1fr); }
+  .live-channels-panel { grid-column: 2; position: static; max-height: none; }
+  .live-channels { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 6px; overflow-y: visible; padding-right: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .app-shell *, .app-shell *::before, .app-shell *::after { animation-duration: .01ms; animation-iteration-count: 1; transition-duration: .01ms; }
